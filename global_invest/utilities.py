@@ -544,21 +544,11 @@ def assert_shock_table_sound(df, requested_scenarios, label, abs_max=SHOCK_ABS_M
     return True
 
 
-ANCHOR_INTERPOLATION = 'pchip'   # the selected final specification, 10 October 2026
+ANCHOR_INTERPOLATION = 'pchip'
 
 
 def anchored_series(x, anchor_x, anchor_y, method=ANCHOR_INTERPOLATION):
     """Expand anchor-year values to every year, shape-preserving by default.
-
-    The selected specification is PCHIP: shape-preserving piecewise cubic Hermite interpolation
-    between the 2023, 2030, 2040 and 2050 anchors. It retains the anchor values exactly and cannot
-    overshoot between adjacent anchors, which piecewise-linear interpolation also does -- but linear
-    interpolation of a LEVEL makes the implied annual increment jump discontinuously at the anchor
-    years, which is the artefact PCHIP removes. Measured on the bounded carbon stocks, the mean
-    jump at 2030/2040 falls from 2.9e6 to 6.3e5 Mg C/yr while cumulative change is unaltered.
-
-    This lives here, once, because five modules interpolated anchors with their own np.interp call
-    and the specification has to change in one place or it will drift back.
 
     Args:
         x (array-like): the years to evaluate.
@@ -593,9 +583,7 @@ def anchored_series(x, anchor_x, anchor_y, method=ANCHOR_INTERPOLATION):
     from scipy.interpolate import PchipInterpolator
     x = np.asarray(x, dtype=float)
     values = PchipInterpolator(anchor_x, anchor_y, axis=0)(x)
-    # Evaluating the cubic Hermite at a knot is not bit-exact. A 6.4e8 anchor descending to a 0.0
-    # anchor came back as -7.5e-09, and the strict non-negativity check on retained pollination
-    # value rejected the whole table. The anchors are data, not something to re-derive.
+    # Preserve supplied anchor values exactly, including zero endpoints.
     for position, anchor in enumerate(anchor_x):
         values[x == anchor] = anchor_y[position]
     return values

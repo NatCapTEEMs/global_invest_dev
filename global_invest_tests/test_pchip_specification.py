@@ -1,17 +1,57 @@
-"""The selected annual-interpolation specification: PCHIP on the anchored level or stock.
-
-Pins what the 10 October specification requires -- anchor identity, positivity, no overshoot,
-multiplicative annual compounding, and preservation of the discrete ES20 stress event -- so the
-pipeline cannot drift back to linear interpolation silently. The specification lived only in two
-standalone prepare.py scripts until 13 October, which is exactly how a fresh run reverted.
-"""
+"""Annual interpolation preserves physical bounds, anchor values and stress timing."""
 import numpy as np
 import pytest
+import json
+from pathlib import Path
 
 from global_invest import utilities
+from global_invest.erosion.erosion_damage import annual_damage_change
 
 ANCHORS = [2023, 2030, 2040, 2050]
 YEARS = list(range(2023, 2051))
+
+
+def test_erosion_interpolation_matches_preserved_reference_values():
+    path = Path(__file__).with_name('data') / 'ngfs_erosion_interpolation.json'
+    reference = json.loads(path.read_text())
+    for row in reference['series']:
+        years = np.array(row['years'])
+        ordinary = np.array(row['ordinary_levels'])
+        stress = np.array(row['stressed_levels'])
+        anchors = np.isin(years, reference['anchor_years'])
+        for stressed in (False, True):
+            actual = annual_damage_change(
+                row['base_level'], reference['anchor_years'], ordinary[anchors], years,
+                base_year=reference['base_year'], stress_from=reference['stress_from'],
+                stressed_levels=stress[anchors] if stressed else None)
+            expected = ordinary.copy()
+            if stressed:
+                active = years >= reference['stress_from']
+                expected[active] = stress[active]
+            np.testing.assert_allclose(actual, expected - row['base_level'], rtol=0,
+                                       atol=reference['absolute_tolerance_pp'],
+                                       err_msg='%s %s %s' % (row['REG'], row['ENDW'], stressed))
+
+
+def test_erosion_stress_preserves_bounds_and_never_improves_productivity():
+    years = np.array(YEARS)
+    levels = [-7.0, -7.5, -2.0]
+    stressed_levels = [-7.1, -7.6, -2.1]
+    ordinary = annual_damage_change(-1.0, ANCHORS[1:], levels, years)
+    stressed = annual_damage_change(-1.0, ANCHORS[1:], levels, years,
+                                    stressed_levels=stressed_levels)
+    np.testing.assert_array_equal(stressed[years < 2030], ordinary[years < 2030])
+    assert np.all(stressed <= ordinary + 1e-12)
+    assert np.all((stressed - 1.0 >= -8.0) & (stressed - 1.0 <= 0.0))
+    np.testing.assert_allclose(stressed[np.isin(years, ANCHORS[1:])],
+                               np.array(stressed_levels) + 1.0, rtol=0, atol=1e-12)
+
+
+def test_erosion_at_maximum_damage_has_no_remaining_stress():
+    ordinary = annual_damage_change(-8.0, ANCHORS[1:], [-8.0] * 3, YEARS)
+    stressed = annual_damage_change(-8.0, ANCHORS[1:], [-8.0] * 3, YEARS,
+                                    stressed_levels=[-8.0] * 3)
+    np.testing.assert_array_equal(stressed, ordinary)
 
 
 def test_anchor_values_are_returned_exactly():
@@ -77,11 +117,7 @@ def test_a_single_anchor_is_refused():
 
 
 def test_es20_stress_keeps_its_timing_on_top_of_a_pchip_path():
-    """The discrete stress is applied to the smoothed ordinary path, never smoothed itself.
-
-    erosion_damage leaves the stress interpolation linear for this reason; smoothing it would
-    spread a 2030 event into the 2020s.
-    """
+    """A ratio-form provision cut begins at the configured year."""
     ordinary = utilities.anchored_series(YEARS, ANCHORS, [0.0, -4.0, -9.0, -11.0])
     stress_ratio = np.where(np.asarray(YEARS) >= 2030, 0.8, 1.0)
     stressed = (1 + ordinary / 100.0) * stress_ratio
@@ -91,14 +127,7 @@ def test_es20_stress_keeps_its_timing_on_top_of_a_pchip_path():
 
 
 def test_the_pollination_path_that_actually_runs_is_on_pchip():
-    """annual_retained_rows is the production pollination path and must not be linear.
-
-    pollination_value_accounting='retained_value_v1' routes here, NOT through
-    pollination_functions.dynamic_shock_rows. Converting that other module left this one on
-    np.interp, and the symptom was silent: the pollination shock table came out byte-identical
-    before and after the conversion while carbon, erosion and timber all changed. This pins the
-    path by its arithmetic, so the gap cannot reopen unnoticed.
-    """
+    """Retained pollination values use shape-preserving interpolation."""
     import pandas as pd
     from global_invest.pollination import retained_value
 
@@ -129,15 +158,7 @@ def test_the_pollination_path_that_actually_runs_is_on_pchip():
 
 
 def test_anchor_identity_holds_at_production_magnitude():
-    """Anchor identity has to be exact, not approximate, and the tolerance must be earned.
-
-    test_anchor_values_are_returned_exactly uses anchors of order 10, where evaluating the cubic
-    Hermite at a knot is wrong by about 1e-15 and any sane tolerance hides it. Retained pollination
-    value is order 1e8, where the same round-off is 7.5e-09: a zone whose 2050 anchor is exactly
-    zero came back at -1.4e-14, and the strict non-negativity check on retained value rejected the
-    whole table mid-run. So pin the knots at the magnitude the pipeline actually carries, and pin
-    them exactly -- a tolerance here is the thing that failed.
-    """
+    """Preserve large monetary anchors and zero endpoints exactly."""
     values = [6.4e8, 3.0e8, 1.0e8, 0.0]
     out = utilities.anchored_series(YEARS, ANCHORS, values)
     for year, want in zip(ANCHORS, values):

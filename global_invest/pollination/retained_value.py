@@ -63,11 +63,6 @@ def annual_retained_rows(base_by_year, future_by_year, unpaired_base, scenario,
     annual_years = np.arange(base_year, years[-1] + 1)
     for zone in zones:
         initial = float(unpaired_base.loc[zone])
-        # PCHIP, the selected specification. This is the path the production run actually takes:
-        # pollination_value_accounting = 'retained_value_v1' routes here, NOT through
-        # pollination_functions.dynamic_shock_rows, so converting that module alone left pollination
-        # on linear interpolation while the other services moved. Measured: the pollination table
-        # was byte-identical before and after that conversion, which is how the gap was found.
         baselines = utilities.anchored_series(annual_years, [base_year] + years,
                                               [initial] + [float(base_by_year[y].loc[zone]) for y in years])
         futures = utilities.anchored_series(annual_years, [base_year] + years,

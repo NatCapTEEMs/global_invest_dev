@@ -76,7 +76,7 @@ the resulting soil loss, rather than scaling a signed productivity level.
 
 
 def annual_damage_change(base_level, anchor_years, ordinary_levels, years,
-                         base_year=2023, stressed_levels=None, stress_from=2030):
+                         base_year=2023, stressed_levels=None, stress_from=2030, alpha=0.08):
     """Interpolate negative productivity levels, then subtract the 2023 level.
 
     A physical stress begins at its onset, with no anticipation in preceding
@@ -102,6 +102,17 @@ def annual_damage_change(base_level, anchor_years, ordinary_levels, years,
             raise ValueError('Stress onset needs a physical anchor')
         if np.any(stress > levels + 1e-10):
             raise ValueError('Losing prevention must not improve productivity on the same support')
+        lower = float(productivity_level(1, 1, alpha=alpha))
+        if (base_level < lower or base_level > 0 or np.any(levels < lower)
+                or np.any(levels > 0) or np.any(stress < lower) or np.any(stress > 0)):
+            raise ValueError('Damage levels must lie in [%g, 0]' % lower)
+        headroom = levels - lower
+        extra = levels - stress
+        fraction = np.divide(extra, headroom, out=np.zeros_like(extra), where=headroom > 0)
+        if np.any((fraction < 0) | (fraction > 1)):
+            raise ValueError('Invalid fraction of additional damage')
         active = dates >= stress_from
-        result[active] = np.interp(dates[active], anchors, stress)
+        # A bounded fraction preserves the physical anchors and cannot improve productivity.
+        q = np.interp(dates[active], anchors, fraction)
+        result[active] -= (result[active] - lower) * q
     return result - base_level
