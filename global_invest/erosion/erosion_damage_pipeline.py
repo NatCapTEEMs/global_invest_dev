@@ -2,6 +2,7 @@
 from pathlib import Path
 import importlib.metadata
 import json
+import shutil
 import numpy as np
 import pandas as pd
 from global_invest import utilities
@@ -307,6 +308,35 @@ def tables_to_seam(tables, labels, scenarios, anchors, years, base_scenario, bas
     return pd.DataFrame(rows)
 
 
+def _validate_stress_specs(specs, anchors, scenarios):
+    """Require unique safe labels, valid rates/onsets, existing scenarios, and required fields."""
+    labels = [s['label'] for s in specs]
+    if len(labels) != len(set(labels)):
+        raise ValueError('Stress spec labels must be unique: %s' % labels)
+    for label in labels:
+        if not isinstance(label, str) or not label or not all(c.isalnum() or c in '-_' for c in label):
+            raise ValueError('Stress spec label must be a nonempty safe string: %r' % (label,))
+    for s in specs:
+        r = float(s['retained'])
+        if not (0 <= r <= 1):
+            raise ValueError('Stress spec retained must be in [0, 1]: %s' % r)
+        onset_raw = s['onset_year']
+        if float(onset_raw) != int(float(onset_raw)):
+            raise ValueError('Stress spec onset must be an integer year: %r' % onset_raw)
+        onset = int(onset_raw)
+        if onset not in anchors:
+            raise ValueError('Stress spec onset %d is not a physical anchor' % onset)
+        for field in ('source_scenario', 'clean_source', 'clean_label'):
+            if not s.get(field):
+                raise ValueError('Stress spec %r missing required field %r' % (s['label'], field))
+        if s['source_scenario'] not in scenarios:
+            raise ValueError('Stress spec %r source_scenario %r is not among the ordinary scenarios %s'
+                             % (s['label'], s['source_scenario'], scenarios))
+        if s['clean_source'] not in scenarios:
+            raise ValueError('Stress spec %r clean_source %r is not among the ordinary scenarios %s'
+                             % (s['label'], s['clean_source'], scenarios))
+
+
 def erosion_damage_shock(p):
     """SDR + native crop fractions -> area damage, physical stress and annual level table.
 
@@ -315,6 +345,11 @@ def erosion_damage_shock(p):
     Coverage tables retain AEZ0 and excluded hectares; economic rows never do.
     """
     p.erosion_shock_output_path = str(Path(p.es_shock_dir) / 'erosion_interpolated.csv')
+    specs = getattr(p, 'es_provision_specs', None) or []
+    p.erosion_stress_output_paths = {}
+    for spec in specs:
+        p.erosion_stress_output_paths[spec['label']] = str(
+            Path(p.es_shock_dir) / ('erosion_interpolated_%s.csv' % spec['label']))
     if not p.run_this:
         return
     import geopandas as gpd
@@ -358,10 +393,24 @@ def erosion_damage_shock(p):
         'inputs': {str(path):utilities.file_fingerprint(path) for path in inputs}}
     coverage_path = work/'damage_coverage.csv'; signature_path = work/'damage_signature.json'
     out = Path(p.erosion_shock_output_path)
-    if utilities.outputs_reuse_reason([str(out),str(coverage_path)],signature,str(signature_path)) is None:
+    legacy_reason = utilities.outputs_reuse_reason([str(out),str(coverage_path)],signature,str(signature_path))
+    stress_reason = None; stress_sig = None; stress_sig_path = work / 'stress_signature.json'
+    if specs:
+        _validate_stress_specs(specs, anchors, scenarios)
+        stress_sig = {'settings': dict(signature['settings'],
+            stress_specs=sorted([{'label': s['label'], 'retained': float(s['retained']),
+                'onset_year': int(s['onset_year']), 'source_scenario': s['source_scenario'],
+                'clean_source': s['clean_source'], 'clean_label': s['clean_label']}
+                for s in specs], key=lambda s: s['label'])),
+            'inputs': signature['inputs']}
+        stress_outputs = list(p.erosion_stress_output_paths.values())
+        stress_reason = utilities.outputs_reuse_reason(stress_outputs, stress_sig, str(stress_sig_path))
+    if legacy_reason is None and stress_reason is None:
         return
-    # Invalidate the old success record before a rebuild that might be interrupted.
-    signature_path.unlink(missing_ok=True)
+    if legacy_reason is not None:
+        signature_path.unlink(missing_ok=True)
+    if stress_reason is not None:
+        stress_sig_path.unlink(missing_ok=True)
     geometry = None; support = None; fractions = {}
     for key,(source,usle,rkls) in files.items():
         loss, geo = read_grid(usle, geometry)
@@ -398,22 +447,53 @@ def erosion_damage_shock(p):
             baseline_domain[int(z)]={'baseline_crop_ha':float(crop_ha[m].sum()),
                                      'baseline_nodata_ha':float(crop_ha[m&~full].sum()),
                                      'mean_source_coverage':float(np.nanmean(base_cover[m]))}
-    tables={};coverage=[]
-    for key,(source,usle,rkls) in files.items():
-        loss,_=read_grid(usle,geometry);potential,_=read_grid(rkls,geometry)
-        frac,_=read_grid(fractions[key][0],geometry)
-        table=damage.summarize_damage_areas(loss,potential,frac,hectares,zones,common_support=support,
-                                          threshold=11.,provision_loss=provision_loss)
-        tables[key]=table
-        coverage.append(table.assign(scenario=key[0],year=key[1]).merge(labels,on='zone_id',validate='many_to_one'))
-    coverage=pd.concat(coverage,ignore_index=True)
-    coverage['in_economic_domain']=coverage.aez18_id.between(1,18)
-    coverage.to_csv(coverage_path,index=False)
-    excluded_path=Path(coverage_path).with_name('erosion_excluded_zones.csv')
-    result=tables_to_seam(tables,labels,scenarios,anchors,list(range(base_year,end_year+1)),
-                         base_scenario,base_year,p.erosion_shock_acts,provision_loss,stress_from,
-                         baseline_domain=baseline_domain,excluded_path=excluded_path,
-                         coverage=coverage)
-    out.parent.mkdir(parents=True,exist_ok=True)
-    temporary=out.with_suffix('.tmp.csv');result.to_csv(temporary,index=False);temporary.replace(out)
-    utilities.write_outputs_signature(signature,str(signature_path))
+    if legacy_reason is not None:
+        tables={};coverage=[]
+        for key,(source,usle,rkls) in files.items():
+            loss,_=read_grid(usle,geometry);potential,_=read_grid(rkls,geometry)
+            frac,_=read_grid(fractions[key][0],geometry)
+            table=damage.summarize_damage_areas(loss,potential,frac,hectares,zones,common_support=support,
+                                              threshold=11.,provision_loss=provision_loss)
+            tables[key]=table
+            coverage.append(table.assign(scenario=key[0],year=key[1]).merge(labels,on='zone_id',validate='many_to_one'))
+        coverage=pd.concat(coverage,ignore_index=True)
+        coverage['in_economic_domain']=coverage.aez18_id.between(1,18)
+        coverage.to_csv(coverage_path,index=False)
+        excluded_path=Path(coverage_path).with_name('erosion_excluded_zones.csv')
+        result=tables_to_seam(tables,labels,scenarios,anchors,list(range(base_year,end_year+1)),
+                             base_scenario,base_year,p.erosion_shock_acts,provision_loss,stress_from,
+                             baseline_domain=baseline_domain,excluded_path=excluded_path,
+                             coverage=coverage)
+        out.parent.mkdir(parents=True,exist_ok=True)
+        temporary=out.with_suffix('.tmp.csv');result.to_csv(temporary,index=False);temporary.replace(out)
+        utilities.write_outputs_signature(signature,str(signature_path))
+    # --- per-rate physical stress outputs ---
+    if stress_reason is not None:
+        for spec in specs:
+            rate_loss = 1 - float(spec['retained'])
+            rate_onset = int(spec['onset_year'])
+            spec_out = Path(p.erosion_stress_output_paths[spec['label']])
+            if float(spec['retained']) == float(p.es_provision_retained) and rate_onset == stress_from:
+                tmp_copy = spec_out.with_suffix('.tmp.csv')
+                shutil.copy2(str(out), str(tmp_copy))
+                tmp_copy.replace(spec_out)
+                continue
+            rate_tables = {}
+            for key, (source, usle, rkls) in files.items():
+                loss, _ = read_grid(usle, geometry)
+                potential, _ = read_grid(rkls, geometry)
+                frac, _ = read_grid(fractions[key][0], geometry)
+                rate_tables[key] = damage.summarize_damage_areas(
+                    loss, potential, frac, hectares, zones,
+                    common_support=support, threshold=11., provision_loss=rate_loss)
+            rate_result = tables_to_seam(
+                rate_tables, labels, scenarios, anchors,
+                list(range(base_year, end_year + 1)),
+                base_scenario, base_year, p.erosion_shock_acts,
+                rate_loss, rate_onset,
+                baseline_domain=baseline_domain, excluded_path=None)
+            spec_out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = spec_out.with_suffix('.tmp.csv')
+            rate_result.to_csv(tmp, index=False)
+            tmp.replace(spec_out)
+        utilities.write_outputs_signature(stress_sig, str(stress_sig_path))
