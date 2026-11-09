@@ -88,7 +88,13 @@ def add_pollination_tasks(p, parent=None):
     Caller sets only the shared es_shock_* config (see run_ngfs_pnas STEP 6). Everything
     pollination-specific defaults in the task: the output CSV into p.es_shock_dir, the r50xAEZ
     boundary via p.get_path.
+
+    With p.pollination_zone_sector_values_enabled, the zone-sector valuation table an exporter
+    divides by is built first, beside the shock (pollination_zone_sector_values). Off by default.
     """
+    if getattr(p, 'pollination_zone_sector_values_enabled', False) is True:
+        p.pollination_zone_sector_values_task = p.add_task(
+            pollination_tasks.pollination_zone_sector_values, parent=parent)
     dynamic = 'pollination' in getattr(p, 'dynamic_es', [])
     if not dynamic:   # not requested dynamic -> read the frozen dependency table
         p.pollination_shock_task = p.add_task(pollination_tasks.pollination_shock_static, parent=parent)
