@@ -2420,6 +2420,234 @@ def pollination_value_raster_rebuilt(p):
     return True
 
 
+POLLINATION_ZONE_SECTOR_SIGNATURE = 'pollination_zone_sector_values_signature.json'
+POLLINATION_ZONE_SECTOR_METHOD = 'native_zone_world_price_annual_cpi_v1'
+ZONE_SECTOR_ROWS_PER_BLOCK = 1024
+
+
+def _annual_cpi_ratio(cpi_path, from_year, to_year):
+    """The ratio of to_year to from_year CPI in an annual table with year and cpi_u columns.
+
+    Args:
+        cpi_path (str): CSV with one row per year.
+        from_year (int): the year prices are denominated in.
+        to_year (int): the year to express them in.
+
+    Returns:
+        float: cpi_u[to_year] / cpi_u[from_year].
+    """
+    table = hb.df_read(cpi_path)
+    by_year = {int(r.year): float(r.cpi_u) for r in table.itertuples()}
+    for year in (from_year, to_year):
+        if year not in by_year or not np.isfinite(by_year[year]) or by_year[year] <= 0:
+            raise ValueError('%s has no usable CPI for %d' % (cpi_path, year))
+    return by_year[int(to_year)] / by_year[int(from_year)]
+
+
+def pollination_zone_sector_values(p):
+    """Base-year pollination and crop value per region-AEZ zone and GTAP crop sector.
+
+    The exporter turns a pollination dollar change into a share of each sector's crop output, so it
+    needs both dollar quantities per zone-sector. Each mapped crop's production (tonnes per km2) is
+    priced at the FAO world median over p.pollination_price_years, deflated from the window's centre
+    year to p.pollination_zone_sector_dollar_year with the annual CPI table, weighted by its
+    pollination dependence (coffee blended by country on the raw country grid), multiplied by the
+    cell area and summed into the native r50 x AEZ polygons burned onto the production grid. All
+    sectors of the crop-sector correspondence are kept; the consumer selects the ones it feeds.
+
+    Every crop in the correspondence must have an item code, a world price and a production raster.
+    Crosswalk crops outside the correspondence are listed in the inventory and left out. Rasters are
+    read in row blocks into one vector per sector.
+
+    Requires on p: pollination_zone_sector_production_dir, pollination_zone_sector_production_year,
+    pollination_zone_sector_dollar_year, pollination_zone_sector_cpi_path,
+    pollination_crop_sector_correspondence_path and pollination_zone_labels_path, besides the
+    pollination parameters publish_inputs hydrates.
+    """
+    publish_inputs(p)
+    dollar_year = int(p.pollination_zone_sector_dollar_year)
+    production_year = int(p.pollination_zone_sector_production_year)
+    p.pollination_zone_sector_values_path = os.path.join(
+        p.cur_dir, 'pollination_zone_sector_values_native_%dusd.csv' % dollar_year)
+    p.pollination_zone_sector_crop_inventory_path = os.path.join(
+        p.cur_dir, 'pollination_zone_sector_crop_inventory_%dusd.csv' % dollar_year)
+    if not p.run_this:
+        return
+
+    production_dir = str(p.pollination_zone_sector_production_dir)
+    prices_path = str(p.get_path(median_prices_ref_path(p.pollination_price_years)))
+    id_col, endw_col, reg_col = p.pollination_shock_id_col, p.pollination_shock_endw_col, p.pollination_shock_reg_col
+    inputs = [str(p.pollination_crosswalk_fao_cropgrids_path), prices_path,
+              str(p.pollination_dependence_table_path), str(p.pollination_coffee_split_path),
+              str(p.pollination_cropgrids_country_raster_path),
+              str(p.pollination_crop_sector_correspondence_path), str(p.pollination_zone_labels_path),
+              str(p.region_boundary_path), str(p.pollination_zone_sector_cpi_path)]
+    production_rasters = sorted(glob.glob(os.path.join(production_dir, '*.tif')))
+    if not production_rasters:
+        raise NameError('no production rasters in %s' % production_dir)
+    outputs = [p.pollination_zone_sector_values_path, p.pollination_zone_sector_crop_inventory_path]
+    signature_path = os.path.join(p.cur_dir, POLLINATION_ZONE_SECTOR_SIGNATURE)
+    signature = {
+        'settings': {'method': POLLINATION_ZONE_SECTOR_METHOD, 'production_year': production_year,
+                     'dollar_year': dollar_year, 'price_years': [int(y) for y in p.pollination_price_years],
+                     'blend_coffee_dependence': bool(p.pollination_blend_coffee_dependence),
+                     'zone_id_col': id_col, 'endw_col': endw_col, 'reg_col': reg_col,
+                     'endw_format': p.pollination_shock_endw_format,
+                     'rows_per_block': ZONE_SECTOR_ROWS_PER_BLOCK},
+        'inputs': {path: utilities.file_fingerprint(path) for path in inputs + production_rasters}}
+    reason = utilities.outputs_reuse_reason(outputs, signature, signature_path)
+    if reason is None:
+        hb.log('  zone-sector values: reusing %s' % os.path.basename(outputs[0]))
+        return
+    hb.log('  zone-sector values: recomputing (%s)' % reason)
+    if os.path.exists(signature_path):
+        os.remove(signature_path)          # outputs from here on are unsigned until both land
+
+    # Native polygons and row areas both assume an unrotated, north-up latitude-longitude grid.
+    with rasterio.open(production_rasters[0]) as template:
+        grid = (template.shape, template.transform, template.crs)
+        t = template.transform
+        if template.crs is None or template.crs.to_epsg() != pf.LATLON_EPSG or t.b != 0 or t.d != 0 \
+                or t.a <= 0 or t.e >= 0:
+            raise ValueError('%s is not an unrotated north-up EPSG:%d grid' % (production_rasters[0], pf.LATLON_EPSG))
+        lats = t.f + t.e * (np.arange(template.height) + 0.5)
+        area_row_km2 = np.asarray(hb.get_area_of_pixel_column_from_center_lats(
+            abs(t.a), np.asarray(lats, dtype='float64'))) / 1e6
+
+    crosswalk = hb.df_read(p.pollination_crosswalk_fao_cropgrids_path)
+    crosswalk = crosswalk[crosswalk['cropgrids_2024'].notna()]
+    codes = crosswalk.assign(code=pd.to_numeric(crosswalk['item_code_fao'], errors='coerce'))
+    ambiguous = codes.groupby('cropgrids_2024')['code'].nunique(dropna=False)
+    if (ambiguous > 1).any():
+        raise ValueError('crosswalk crops with conflicting item codes: %s' % sorted(ambiguous[ambiguous > 1].index))
+    item_codes = codes.drop_duplicates('cropgrids_2024').set_index('cropgrids_2024')['code']
+
+    corr = hb.df_read(p.pollination_crop_sector_correspondence_path)
+    if corr['cropgrids_label'].isna().any() or corr['gtapv7_label'].isna().any() \
+            or (corr['gtapv7_label'].astype(str).str.strip() == '').any():
+        raise ValueError('the crop-sector correspondence has blank crops or sectors')
+    corr = corr.assign(crop=corr['cropgrids_label'].astype(str),
+                       sector=corr['gtapv7_label'].astype(str).str.strip().str.upper())
+    conflicting = corr.groupby('crop')['sector'].nunique()
+    if (conflicting > 1).any():
+        raise ValueError('crops mapped to more than one sector: %s' % sorted(conflicting[conflicting > 1].index))
+    crop_sector = dict(zip(corr['crop'], corr['sector']))
+
+    prices = world_prices_by_item(pd.read_parquet(prices_path))
+    dependence = pollination_dependence_by_item(pd.read_parquet(p.pollination_dependence_table_path))
+    deflator = _annual_cpi_ratio(p.pollination_zone_sector_cpi_path,
+                                 pf.price_window_centre_year(p.pollination_price_years), dollar_year)
+    raster_of = lambda crop_name: os.path.join(production_dir, 'production_%s_%d.tif' % (crop_name, production_year))
+
+    # Every mapped crop is valued, or the run stops naming what is missing.
+    unusable = []
+    for crop_name in sorted(crop_sector):
+        code = item_codes.get(crop_name, np.nan)
+        price = prices.get(int(code)) if pd.notna(code) else None
+        if crop_name not in item_codes.index:
+            unusable.append('%s: not in the crosswalk' % crop_name)
+        elif pd.isna(code):
+            unusable.append('%s: no FAO item code' % crop_name)
+        elif price is None or not np.isfinite(price) or price < 0:
+            unusable.append('%s: no usable world median price' % crop_name)
+        elif not hb.path_exists(raster_of(crop_name)):
+            unusable.append('%s: no production raster for %d' % (crop_name, production_year))
+        elif not 0 <= float(dependence.get(int(code), 0.0)) <= 1:
+            unusable.append('%s: dependence outside [0, 1]' % crop_name)
+    if unusable:
+        raise ValueError('mapped crops cannot be valued: %s' % '; '.join(unusable))
+
+    coffee_split = hb.df_read(p.pollination_coffee_split_path)
+    coffee_by_country = pf.coffee_dependence_by_country(coffee_split)
+    coffee_fallback = pf.coffee_dependence_fallback(coffee_split)
+    blends = [coffee_fallback] + list(coffee_by_country.values())
+    if not all(np.isfinite(r) and 0 <= r <= 1 for r in blends):
+        raise ValueError('coffee dependence blend outside [0, 1]')
+
+    _, _, zone_array, boundary_labels = _zonal_context(p, production_rasters[0], str(p.region_boundary_path))
+    zone_labels = hb.df_read(p.pollination_zone_labels_path)
+    if zone_labels[id_col].duplicated().any():
+        raise ValueError('duplicate zone ids in %s' % p.pollination_zone_labels_path)
+    known = set(int(z) for z in zone_labels[id_col])
+    burned = set(int(z) for z in np.unique(zone_array)) - {pf.NO_ZONE_ID}
+    if not burned <= known:
+        raise ValueError('zone ids on the grid absent from the zone labels: %s' % sorted(burned - known)[:10])
+    n_zones = max(known) + 1
+    country_src = rasterio.open(str(p.pollination_cropgrids_country_raster_path))
+    if (country_src.shape, country_src.transform, country_src.crs) != grid:
+        raise ValueError('the country raster is not on the production grid')
+
+    sectors = sorted(set(crop_sector.values()))
+    poll = {s: np.zeros(n_zones, dtype='float64') for s in sectors}
+    crop = {s: np.zeros(n_zones, dtype='float64') for s in sectors}
+    inventory = []
+    for crop_name in sorted(item_codes.index):
+        code = item_codes[crop_name]
+        entry = {'crop': crop_name, 'item_code_fao': None if pd.isna(code) else int(code),
+                 'sector': crop_sector.get(crop_name, ''), 'included': crop_name in crop_sector,
+                 'reason': '' if crop_name in crop_sector else 'not in the crop-sector correspondence',
+                 'price_usd_per_tonne': np.nan, 'dependence': '', 'crop_usd': 0.0, 'poll_usd': 0.0,
+                 'crop_usd_outside_zones': 0.0}
+        inventory.append(entry)
+        if not entry['included']:
+            continue
+        item_code, sector = int(code), entry['sector']
+        ratio = float(dependence.get(item_code, 0.0))
+        is_coffee = item_code == pf.COFFEE_ITEM_CODE_FAO and p.pollination_blend_coffee_dependence
+        price_usd = float(prices[item_code]) * deflator
+        entry.update(price_usd_per_tonne=price_usd, dependence='country blend' if is_coffee else ratio)
+        before = crop[sector][1:].sum(), poll[sector][1:].sum(), crop[sector][0]
+        with rasterio.open(raster_of(crop_name)) as src:
+            if (src.shape, src.transform, src.crs) != grid:
+                raise ValueError('%s is not on the production grid of %s' % (raster_of(crop_name), production_rasters[0]))
+            for row0 in range(0, src.height, ZONE_SECTOR_ROWS_PER_BLOCK):
+                h = min(ZONE_SECTOR_ROWS_PER_BLOCK, src.height - row0)
+                window = Window(0, row0, src.width, h)
+                prod = src.read(1, window=window).astype('float64')
+                prod = np.where(np.isfinite(prod) & (prod > 0), prod, 0.0)
+                z = zone_array[row0:row0 + h].astype('int64').ravel()
+                r = (pf.dependence_raster_from_country_lookup(country_src.read(1, window=window).astype('int32'),
+                                                               coffee_by_country, coffee_fallback)
+                     if is_coffee else ratio)
+                area = area_row_km2[row0:row0 + h][:, None]
+                crop_cell = (prod * price_usd * area).ravel()
+                poll_cell = (prod * price_usd * r * area).ravel()
+                crop[sector] += np.bincount(z, weights=crop_cell, minlength=n_zones)
+                poll[sector] += np.bincount(z, weights=poll_cell, minlength=n_zones)
+        # Bin 0 holds cells outside every zone: kept out of the table, reported here.
+        entry.update(crop_usd=crop[sector][1:].sum() - before[0], poll_usd=poll[sector][1:].sum() - before[1],
+                     crop_usd_outside_zones=crop[sector][0] - before[2])
+    country_src.close()
+
+    rows = [{id_col: zid, 'ACTS': s, 'poll_usd_base_unweighted': poll[s][zid], 'crop_usd_base': crop[s][zid]}
+            for s in sectors for zid in range(1, n_zones) if crop[s][zid] > 0 or poll[s][zid] > 0]
+    out = pd.DataFrame(rows, columns=[id_col, 'ACTS', 'poll_usd_base_unweighted', 'crop_usd_base']).merge(
+        zone_labels[[id_col, endw_col, reg_col]], on=id_col, how='left', validate='many_to_one')
+    out['ENDW'] = [p.pollination_shock_endw_format % int(a) for a in out[endw_col]]
+    out['REG'] = out[reg_col].astype(str).str.upper()
+    mismatched = sorted({int(z) for z, e, r in zip(out[id_col], out['ENDW'], out['REG'])
+                         if (boundary_labels[int(z)][0], str(boundary_labels[int(z)][1]).upper()) != (e, r)})
+    if mismatched:
+        raise ValueError('zone labels disagree with the boundary for zones %s' % mismatched[:10])
+    out = out[['ENDW', 'ACTS', 'REG', 'poll_usd_base_unweighted', 'crop_usd_base']]
+    values = out[['poll_usd_base_unweighted', 'crop_usd_base']].to_numpy()
+    if not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError('non-finite or negative zone-sector value')
+    if (out.poll_usd_base_unweighted > out.crop_usd_base * (1 + 1e-9)).any():
+        raise ValueError('pollination value exceeds crop value in some zone-sector')
+    if out.duplicated(['ENDW', 'ACTS', 'REG']).any():
+        raise ValueError('duplicate zone-sector keys')
+
+    for frame, target in ((out, outputs[0]), (pd.DataFrame(inventory), outputs[1])):
+        tmp = target + '.tmp'
+        frame.to_csv(tmp, index=False, encoding='utf-8-sig')
+        os.replace(tmp, target)
+    utilities.write_outputs_signature(signature, signature_path)
+    hb.log('  zone-sector values: %d rows over %d sectors from %d of %d crops, deflator %.6f -> %s'
+           % (len(out), len(sectors), len(crop_sector), len(inventory), deflator, os.path.basename(outputs[0])))
+    return True
+
+
 def pollination_value_independence_check(p):
     """Difference the raster we build against the author's published one, and record the gap.
 
