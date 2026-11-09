@@ -152,6 +152,16 @@ FUTURE_COVERAGE_EXCLUSIONS = {
     1318: 'no future cropland footprint in fragmented_world and net_zero',
     1916: 'no future cropland footprint in any pathway at several anchors',
     4118: 'no future cropland footprint in below_2c, low_demand and ndcs',
+    # Nigeria AEZ10. Measured 2026-10-19 over ALL 30 stitched scenario-year maps, not a
+    # sample: every map keeps the full 900 fine cells and 8,479.1 ha of this zone with ZERO
+    # nodata, so the land is present and resolved and the cropland is genuinely absent
+    # rather than masked or uncovered. Baseline cropland 857.4 ha (lulc_esa_seals7_2023);
+    # future cropland 0.0 ha in all 30 maps, which is every scenario at every anchor.
+    # UNRESOLVED: the cropland also disappears under baseline_ignore_dependencies and
+    # noclimate, so whatever removes those 857.4 ha does it independently of scenario. The
+    # cause is NOT established and this exclusion does not explain it. It records that the
+    # future is undefined for a verified reason, nothing more.
+    2710: 'no future cropland footprint in any pathway; baseline 857.4 ha, cause unresolved',
 }
 
 

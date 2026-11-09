@@ -128,9 +128,9 @@ def test_a_named_zone_that_still_holds_valid_cropland_fails():
         run(build(NAMED, ALL_FUTURE, keeps_cropland=True), [1, NAMED])
 
 
-def test_the_exception_list_is_exactly_the_five_examined_zones():
-    """A sixth arriving without examination is the rule this list exists to prevent."""
-    assert sorted(FUTURE_COVERAGE_EXCLUSIONS) == [1001, 1008, 1318, 1916, 4118]
+def test_the_exception_list_is_exactly_the_six_examined_zones():
+    """A seventh arriving without examination is the rule this list exists to prevent."""
+    assert sorted(FUTURE_COVERAGE_EXCLUSIONS) == [1001, 1008, 1318, 1916, 2710, 4118]
     for reason in FUTURE_COVERAGE_EXCLUSIONS.values():
         # The reason may not describe the exclusion as a measurement or as unimportant.
         for forbidden in ('measured zero', 'no change', 'negligible', 'immaterial'):
