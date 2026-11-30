@@ -1381,3 +1381,20 @@ def test_weights_must_cover_every_basis_and_all_of_a_regions_reference_value(tmp
     (tmp_path / 'none').mkdir()
     shock, _, _, declared = _mixed_region(tmp_path / 'none', None)
     assert declared['AAA'].startswith('timberland on more than one volume basis') and set(shock['REG']) == {'BBB'}
+
+
+def test_summary_complete_treats_only_an_empty_or_torn_file_as_unfinished(tmp_path):
+    from global_invest.timber_provision import timber_provision_tasks as t
+    rows = 'id,total\n' + ''.join('%d,1.0\n' % i for i in range(1, 101))
+    for name, text, expected in (('complete', rows, True), ('zero_bytes', '', False), ('blank', '\n', False),
+                                 ('header_only', 'id,total\n', False), ('torn_row', rows + '101,1.0,9\n', False),
+                                 ('zeros', rows.replace(',1.0', ',0.0'), False)):
+        path = tmp_path / (name + '.csv')
+        path.write_text(text)
+        assert t._summary_complete(str(path)) is expected, name
+    assert t._summary_complete(str(tmp_path / 'absent.csv')) is False
+    # Any other read error stops the run, because the caller deletes an unfinished summary together with its raster.
+    (tmp_path / 'a_directory.csv').mkdir()
+    (tmp_path / 'a_directory.csv' / 'content').write_text('x')
+    with pytest.raises(OSError):
+        t._summary_complete(str(tmp_path / 'a_directory.csv'))

@@ -365,12 +365,14 @@ def _log_eligible_coverage(p, value_path, eligible_path):
 def _summary_complete(summary_path, min_zones=100):
     """A zonal summary counts as done only if it holds the zones and a positive total: a summary
     written by a worker that was killed (or read from a torn raster) has a header and nothing
-    else, or zeros, and a guard that trusts its existence keeps it forever."""
+    else, or zeros, and a guard that trusts its existence keeps it forever. Only an empty or
+    unparseable file counts as unfinished. Any other read error, such as a permission error,
+    stops the run, because the caller deletes an unfinished summary together with its raster."""
     if not hb.path_exists(summary_path):
         return False
     try:
         d = pd.read_csv(summary_path)
-    except Exception:
+    except (pd.errors.EmptyDataError, pd.errors.ParserError):
         return False
     return len(d) >= min_zones and 'total' in d.columns and float(d['total'].sum()) > 0
 
