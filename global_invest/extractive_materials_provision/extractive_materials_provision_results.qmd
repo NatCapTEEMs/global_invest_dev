@@ -149,7 +149,7 @@ for k, v in p.results[service_label].items():
         plt.plot(p.gep_by_year_table['year'], p.gep_by_year_table['Value'], marker='o')
         plt.title('GEP by Year')  
         plt.xlabel('Year')
-        plt.ylabel('Gross Ecosystem Product (GEP)')
+        plt.ylabel('Gross Ecosystem Product (GEP), current US dollars')
         plt.grid(True)
         plt.savefig(os.path.join(utilities.report_dir(), 'gep_by_year_plot.png'), dpi=300)
         plt.close()
@@ -185,6 +185,9 @@ display(p.gep_by_continent_base_year_table)
 display(p.gep_by_subregion_base_year_table)
 ```
 ## GEP  Over Time
+
+Each year's total is in that year's current US dollars and is not adjusted for inflation. The 2019 total equals the base-year value above.
+
 ```{python}
 
 display(Image(os.path.join(utilities.report_dir(), 'gep_by_year_plot.png')))

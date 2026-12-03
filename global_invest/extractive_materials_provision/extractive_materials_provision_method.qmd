@@ -8,8 +8,8 @@ format:
 
 Extractive materials provision covers mineral extraction. The account values it from two World
 Bank series, the share of a country's GDP that mineral rents represent and the GDP itself, with an
-attribution factor applied to the resulting rent. The base year is 2019, and values are 2019 US
-dollars at market exchange rates, the account's convention.
+attribution factor applied to the resulting rent. The base year is 2019, and base-year values are
+2019 US dollars at market exchange rates, the account's convention.
 
 ## Source
 
@@ -47,7 +47,8 @@ by not naming them. The two long tables are merged on `Country Code` and `year` 
 on that pair. `collapse_countries_to_r250` reduces the r264 correspondence to one canonical row
 per country before the join, so a country that r264 splits is not repeated. The base-year table
 is the rows where `year` equals `p.gep_base_year`. `utilities.sum_countries_to_year` sums the
-value column by year for the time series.
+value column by year for the time series, which stays in each year's current US dollars, not
+adjusted for inflation.
 
 Country references are published at 30 arcsecond simplification for this service, rather than the
 300 arcsecond default the other modules use.
