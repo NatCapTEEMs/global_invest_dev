@@ -7,21 +7,22 @@ format:
 ---
 
 Biological pest control is valued as the share of the organic harvest owed to natural enemies, at
-the organic producer price. The base year is 2019.
+the organic producer price, times the country's cropland rental rate. The base year is 2019.
+
+The value is already inside crop provision. It is reported on its own and left out of total GEP.
 
 The scope is organic agriculture only, by design: the underlying evidence measures the yield
 effect of predators where synthetic pesticides are absent, and no comparable estimate exists
-for conventional systems. The full value is attributed to nature, with no human-input share
-taken out (λ = 1), unlike the neighbouring crop rows.
+for conventional systems. Organic area covers certified land and land under conversion.
 
 ## Source
 
-The write-up is `Pest_Control.docx` (3 November 2026), with
+The write-up is `Pest_Control.docx` (9 November 2026), with
 `pest_control_additionaldocumentation.docx` (4 November 2026), in the shared folder of current
 write-ups. The code follows the organic cleaning, the valuation and the Monte Carlo of
 `wsidemoholm/value_org` at fb40d8c. On the service owner's advice, conventional yields and prices
 come from the FAOSTAT tables of the ported `crop_benefits` chain, which crop provision also values,
-in place of that repository's price imputation.
+in place of that repository's price imputation. The write-up still describes that imputation, a mixed-effects model.
 
 ## Quantity
 
@@ -100,16 +101,29 @@ is left out, so the row takes that group mean of 1.420.
 Per crop $i$, country $j$:
 
 $$
-\text{Value}_{ij} = \left(1 - e^{-\text{lnRR}_{g(i)}}\right) \; A_{ij} \; y_{ij} \, r_{g(i)} \; p_{ij} \, \pi_{ij}
+\text{Value}_{ij} = \lambda_j \; \left(1 - e^{-\text{lnRR}_{g(i)}}\right) \; A_{ij} \; y_{ij} \, r_{g(i)} \; p_{ij} \, \pi_{ij}
 $$
 
 where $\text{lnRR}_{g(i)}$ is the crop group's meta-analytic log response ratio, $A$ the organic
 area, $y$ the conventional yield, $r$ the yield ratio, $p$ the conventional price and $\pi$ the
-price ratio. The first factor is the fraction of the observed yield that disappears without natural
+price ratio. The factor in brackets is the fraction of the observed yield that disappears without natural
 enemies. The vegetable effect applies to vegetables, oilseeds and pulses, and the other-crops effect
 to fruit, nuts and stimulants. Cereals are not valued, because their effect does not differ
 significantly from zero (`pest_control_include_cereals`). Roots and tubers, sugar crops and forage
 carry no benefit. A crop in a group outside these lists is unclassified and stays missing.
+
+## Nature's share
+
+$\lambda_j$ is the country's 2019 cropland rental rate in the table the World Bank's CWoN 2024 applies, the
+table crop provision reads. It is the land share of crop revenue, taken as a proxy for nature's share, and
+the rest goes to human inputs. One rate applies to every crop in a country. The table holds the same rate for a
+country in every year from 2011 to 2020.
+
+A country the table does not list has no rate and its value is missing (`no_rental_rate`). No regional or
+earlier rate stands in. In 2019 that is Puerto Rico alone, with \$37,415.93 before the rate. The task stops
+if the table lists a country twice or holds a rate that is blank or outside 0 to 1.
+
+The rate applies once, to each country's simulated totals. `pest_control_gross_value` keeps the mean before it.
 
 ## Uncertainty
 
@@ -121,11 +135,12 @@ percentiles beside it. Each simulation draws:
 - one price ratio per FAO group from a log-normal distribution, for crops without a matched ratio
 
 Draws are shared across countries so errors do not cancel when values are summed. Areas, yields,
-conventional prices and matched price ratios stay fixed.
+conventional prices, matched price ratios and rental rates stay fixed. The world interval comes from the
+draws summed across countries, not from adding the country limits.
 
 **The interval leaves out conventional price uncertainty, and its size is not measured.** The service
 owner also draws each imputed price from its prediction interval, and the shared FAOSTAT table has no
-such spread. In the central value, 93.3% sits on a country's own price and 6.7% on a price resolved at
+such spread. In the central value, 91.8% sits on a country's own price and 8.2% on a price resolved at
 the subregion, region or world, held fixed.
 
 The table also carries the central value, every parameter at its point estimate. It exceeds the
@@ -133,7 +148,7 @@ mean mainly because the benefit's expected value is below its value at the mean 
 table holds the exact expectation of the draws as a check on their mean.
 
 By exact calculation, the other-crops benefit carries 95.6% of the modeled parameter variance of the world
-value, the vegetable benefit 2.9%, the yield ratios 1.2% and the group-mean price ratios under 0.1%. These
+value before the rental rate, the vegetable benefit 2.9%, the yield ratios 1.2% and the group-mean price ratios under 0.1%. These
 shares assume independent draws across parameter families and hold matched price ratios, conventional prices,
 yields and areas fixed. They are not shares of all scientific uncertainty, because model choice, transfer,
 coverage and the omitted price draws sit outside them. They were measured on the first run of this code, at the
@@ -141,31 +156,34 @@ rounded yield ratios and before the shared price filters, and are not re-measure
 
 ## Coverage
 
-The figures below are from the isolated run at the exact yield ratios on the filtered shared prices, which is not yet
-the published table.
+The figures below are from the library's current output table, made on 18 December 2026.
 
 The table is one row for each of the account's 250 countries, base year 2019, in 2019 USD. Of the
-250, 124 carry a value, totalling \$5,195,473,666.75, with a 95% interval for the world of
-\$1,389,762,095.71 to \$8,402,623,749.17, 9 are zeros and 117 are missing. That total is the Monte Carlo
-mean. The exact expectation of the same draws is \$5,181,246,896.82.
+250, 123 carry a value, totalling \$808,402,475.17, with a 95% interval for the world of
+\$198,889,891.31 to \$1,316,393,640.31, 9 are zeros and 118 are missing. That total is the Monte Carlo
+mean. The exact expectation of the same draws is \$805,947,063.43.
+
+Before the rental rate the total is \$4,973,595,176.52, so the rates take 16.3% of it on average. They run from
+1.6% in the United States to 54.1%. China holds 51.3% of the value after the rate and 32.3% before it.
 
 A total covers only the crops with data, so `pest_control_coverage` says what each number means, and
 no missing contribution is estimated:
 
 | Coverage | Countries | Value | Meaning |
 |---|---:|---:|---|
-| `complete_value` | 80 | \$4,033,690,572.87 | a total, and every crop with a benefit in its crop table has inputs |
-| `partial_value` | 44 | \$1,161,783,093.88 | a total, beside 110 crops with a benefit that lack an input |
+| `complete_value` | 78 | \$613,509,440.20 | a total, and every crop with a benefit in its crop table has inputs |
+| `partial_value` | 45 | \$194,893,034.97 | a total, beside 111 crops with a benefit that lack an input |
 | `complete_zero` | 9 | \$0 | only crops without a benefit in its crop table, a zero by the write-up's rule |
 | `zero_with_missing` | 1 | missing | Paraguay: its computed crops are zero, but one crop with a benefit lacks an input, so the zero is not known |
+| `no_rental_rate` | 1 | missing | Puerto Rico: a value before the rate, and no rate in the table |
 | `missing_inputs` | 3 | missing | Gambia, Guinea and Mauritius: organic crops, none with inputs |
 | `left_out_area_only` | 15 | missing | organic area only in aggregates or crops without a FAOSTAT counterpart |
 | `no_organic_area` | 98 | missing | FiBL reports no organic area in 2019 |
 
-The 118 crops with a benefit that lack an input hold 68,005 hectares against 4,754,739 valued, so
+The 119 crops with a benefit that lack an input hold 68,138 hectares against 4,769,753 valued, so
 98.6% of the crop table's area with a benefit is valued. A crop without a benefit contributes
 nothing with or without its inputs, so it does not count as missing. "Complete" refers to the crop
-table only. Another 1,801,472 hectares never reach it (15.1% of FiBL's area), including 1,158,621 in
+table only. Another 1,786,325 hectares never reach it (15.0% of FiBL's area), including 973,764 in
 `complete_value` countries, and `pest_control_area_left_out_ha` holds them per country.
 
 The 9 zeros follow the write-up's rule and are not measured. Seven hold cereals, which the write-up
@@ -186,7 +204,7 @@ is not held.
 
 All paths and parameters come from `es_parameters.csv` under the `pest_control` service key,
 each with a source row beside it: the FiBL extract, the United Kingdom statistics, Agence Bio's regional
-areas with their sha256 and the years they split, the FAO classification, the matched price ratios, the shared FAOSTAT tables, the 2019 FAOSTAT slice for
+areas with their sha256 and the years they split, the FAO classification, the matched price ratios, CWoN's rental rates with their sha256, the shared FAOSTAT tables, the 2019 FAOSTAT slice for
 crop items and harvested area, the effect sizes and yield ratios with their standard errors, and
 the number of draws and the seed. The FiBL snapshot's switch, address, years, timeout, directory
 and pin sit beside the FiBL extract.
@@ -196,11 +214,12 @@ and pin sit beside the FiBL extract.
 `gep_calculation` writes `gep_by_country_base_year.csv` into its own task directory, holding the
 r250 identifiers and attributes, `year`, `pest_control_gep`, `pest_control_gep_lower`,
 `pest_control_gep_upper`, `pest_control_gep_central`, `pest_control_gep_reference`,
+`pest_control_gross_value` (the mean before the rental rate), `pest_control_rental_rate`,
 `pest_control_coverage`, the counts `pest_control_crops`, `pest_control_crops_valued`,
 `pest_control_crops_no_benefit` and `pest_control_crops_missing`, and the hectares
 `pest_control_area_valued_ha`, `pest_control_area_no_benefit_ha`, `pest_control_area_missing_ha` and
 `pest_control_area_left_out_ha`. Beside it, `pest_control_by_crop_country.csv` holds the per-crop rows
-with the note naming any missing factor, `pest_control_world_uncertainty.csv` the world statistics,
+with the note naming any missing factor and values before the rental rate, `pest_control_world_uncertainty.csv` the world statistics before and after it,
 `pest_control_coverage_summary.csv` the same counts for the world with the value by coverage,
 `pest_control_organic_area_spikes.csv` the corrected records, `pest_control_price_ratios_left_out.csv`
 the price ratios outside the plausibility limit and `pest_control_france_nut_shares.csv` the Agence Bio
@@ -208,19 +227,23 @@ shares with their count of withheld cells. When a FiBL snapshot is requested or 
 `fibl_organic_area_snapshot` writes `fibl_snapshot_vs_workbook.csv` into its own directory, and the
 snapshots with their receipts stay where `pest_control_fibl_snapshot_dir` points, or in that directory.
 
+`run_signature.json` records the settings, inputs and code behind the tables. A change in any of them rebuilds
+the tables on the next run, and so do tables made before the rental rate, which have no signature.
+
 ## Reference
 
 The reference column applies the service owner's current summary to the owner's published
 simulations (Zenodo record 17993071, December 2025). Those simulations are older than fb40d8c: they
 use other yield ratios and other prices, and draw ratios per row, so their means compare and their
-intervals do not. The reference totals \$5,386,426,093.48 over the same 124 countries. This is a
+intervals do not. They are values before the rental rate, \$5,386,426,093.48 over 124 countries, so the column
+applies the same rates to them: \$953,841,122.82 over the same 123 countries. This is a
 comparison with the published simulations, not a reproduction of fb40d8c.
 
 ## What the value rests on
 
 The interval draws parameters and holds the choices below fixed. These are sizes of those choices, not
 estimates, and none changes the code. They were measured on the first run of this code, at the rounded yield ratios,
-before the shared price filters, the price-ratio plausibility limit and the French nut split, and are not re-measured. Percentages are of that run's exact expectation,
+before the shared price filters, the price-ratio plausibility limit, the French nut split and the rental rate, and are not re-measured. The rates weight countries differently, so these percentages can differ after it. Percentages are of that run's exact expectation,
 \$5,190,393,846.19, except the shares of the central value.
 
 - The benefit's evidence. Boldorini et al. (2024) hold 47 yield comparisons from 19 studies. The other-crops

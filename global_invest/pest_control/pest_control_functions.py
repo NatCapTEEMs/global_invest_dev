@@ -10,13 +10,15 @@ are absent, so the service is the share of the organic harvest owed to them, at 
 producer price. Per crop and country, the value is the yield benefit (from a meta-analytic log
 response ratio), times organic production (organic area times the conventional yield times an
 organic-to-conventional yield ratio), times the organic producer price (the conventional price
-times an organic-to-conventional price ratio). The uncertainty in the benefit, the yield ratio and
-the group-mean price ratio is propagated by Monte Carlo draws.
+times an organic-to-conventional price ratio). That gross value times the country's cropland rental
+rate is nature's share, the value the account reports. The uncertainty in the benefit, the yield ratio
+and the group-mean price ratio is propagated by Monte Carlo draws.
 
 A crop group without a valued benefit carries a zero by the write-up's rule where its area, yield
 and price are present. A missing factor leaves a valued crop NA, never a silent zero, and the note names it. A
 country's total covers the crops with data, so each country carries how much it covers, and a
 country whose computed crops are all zero but which has valued crops without data has no total.
+A country without a rental rate has no value either, and its coverage says so.
 """
 import hashlib
 import re
@@ -731,6 +733,59 @@ def expected_value_by_country(rows, yield_ratio_lnrr, premium_parameters, effect
     return out.reindex(np.sort(computed['iso3_r250_label'].unique()), fill_value=0.0)
 
 
+def cropland_rental_rates(df_rates, year):
+    """CWoN's cropland rental rate per country at one year, as the table holds it.
+
+    Args:
+        df_rates (pd.DataFrame): CWoN's annual table, one row per `wb_code` and one `yr<year>` column per year.
+        year (int): the year whose rate applies.
+
+    Returns:
+        pd.Series: the rate, indexed by ISO3 code. A country the table does not list is absent.
+
+    Raises:
+        ValueError: if the year has no column, a country is listed twice, or a rate is blank or outside 0 to 1.
+    """
+    column = 'yr%d' % year
+    if column not in df_rates.columns:
+        raise ValueError('the annual rental-rate table has no %s column, and its rates are not extrapolated' % column)
+    if df_rates['wb_code'].duplicated().any():
+        raise ValueError('the annual rental-rate table lists %s more than once'
+                         % sorted(set(df_rates.loc[df_rates['wb_code'].duplicated(), 'wb_code'])))
+    rates = df_rates.set_index('wb_code')[column].astype(float)
+    if not rates.between(0.0, 1.0).all():
+        raise ValueError('rental rates blank or outside 0 to 1: %s' % rates[~rates.between(0.0, 1.0)].to_dict())
+    return rates
+
+
+def rent_by_country(labels, gross_totals, gross_central, rates):
+    """Nature's share of each country's simulated gross value: the value times the country's rental rate, once.
+
+    A rate is fixed and not negative, so it scales a country's mean and interval limits alike. The world
+    interval has to come from the draws summed across countries, so the summed draws are returned as well.
+
+    Args:
+        labels (array): the countries of monte_carlo_by_country, in its order.
+        gross_totals (np.ndarray): its totals, one row per simulation and one column per country.
+        gross_central (pd.Series): the gross central value, indexed by iso3_r250_label.
+        rates (pd.Series): cropland_rental_rates output.
+
+    Returns:
+        tuple: (table, world). `table` has one row per country with `pest_control_gep`, its `_lower`, `_upper` and
+        `_central`, and `pest_control_gross_value`, the mean before the rate. A country without a rate keeps its
+        gross value and no other. `world` is the summed rent of the countries with a rate, one value per simulation.
+    """
+    rate = rates.reindex(labels).to_numpy()
+    gross_mean = gross_totals.mean(axis=0)
+    table = pd.DataFrame({'iso3_r250_label': labels,
+                          'pest_control_gep': gross_mean * rate,
+                          'pest_control_gep_lower': np.quantile(gross_totals, 0.025, axis=0) * rate,
+                          'pest_control_gep_upper': np.quantile(gross_totals, 0.975, axis=0) * rate,
+                          'pest_control_gep_central': gross_central.reindex(labels).to_numpy() * rate,
+                          'pest_control_gross_value': gross_mean})
+    return table, gross_totals @ np.nan_to_num(rate, nan=0.0)
+
+
 def reference_masks(table, value_column, reference_column):
     """Where a country table and a reference differ in which countries they value.
 
@@ -792,23 +847,25 @@ def coverage_by_country(rows):
     return out.drop(columns=['above_zero', 'computed'])
 
 
-def qualified_country_table(table, coverage, left_out_ha, value_columns):
+def qualified_country_table(table, coverage, left_out_ha, value_columns, rates=None):
     """The country table with its coverage beside each value and only supported values kept.
 
     A total of computed zeros beside missing crops is not known to be zero, so those values go
     missing and the crops stay counted. A partial total is kept and flagged. A country with no crop
     row reads left_out_area_only when FiBL reports area that cannot be valued, such as an aggregate,
-    and no_organic_area otherwise.
+    and no_organic_area otherwise. A country whose gross value or zero is known but which has no rental
+    rate reads no_rental_rate.
 
     Args:
         table (pd.DataFrame): one row per country, with `iso3_r250_label` and the value columns.
         coverage (pd.DataFrame): coverage_by_country output.
         left_out_ha (pd.Series): FiBL area left out by cleaning, indexed by iso3_r250_label.
         value_columns (list): the columns that report a value.
+        rates (pd.Series): cropland_rental_rates output, or None for a table before the rate.
 
     Returns:
         pd.DataFrame: the table with `pest_control_coverage`, the crop counts and hectares under a
-        `pest_control_` prefix, and `pest_control_area_left_out_ha`.
+        `pest_control_` prefix, `pest_control_area_left_out_ha` and, with rates, `pest_control_rental_rate`.
     """
     out = table.merge(coverage.add_prefix('pest_control_'), left_on='iso3_r250_label', right_index=True, how='left')
     out['pest_control_area_left_out_ha'] = out['iso3_r250_label'].map(left_out_ha).fillna(0.0)
@@ -818,6 +875,10 @@ def qualified_country_table(table, coverage, left_out_ha, value_columns):
         out['pest_control_coverage'].notna(),
         np.where(out['pest_control_area_left_out_ha'] > 0, 'left_out_area_only', 'no_organic_area'))
     out.loc[out['pest_control_coverage'] == 'zero_with_missing', value_columns] = np.nan
+    if rates is not None:
+        out['pest_control_rental_rate'] = out['iso3_r250_label'].map(rates)
+        known = out['pest_control_coverage'].isin(['complete_value', 'partial_value', 'complete_zero'])
+        out.loc[known & out['pest_control_rental_rate'].isna(), 'pest_control_coverage'] = 'no_rental_rate'
     return out
 
 

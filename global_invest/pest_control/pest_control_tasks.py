@@ -6,8 +6,9 @@ pest_control_functions, which never opens a file.
 The organic areas are FiBL's survey extract, cleaned in the science layer. The yields and the
 conventional producer prices come from the FAOSTAT tables the pollination chain builds, so every
 crop service values a crop at the same base-year price. The effect sizes and yield ratios are
-parameters with their sources beside them in es_parameters. The reference column is the service
-owner's summary of the published simulations, whose prices and yield ratios are older than these,
+parameters with their sources beside them in es_parameters. Nature's share is CWoN's cropland rental
+rate, read from the table crop provision reads. The reference column is the service owner's summary of
+the published simulations at the same rental rates. Its prices and yield ratios are older than these,
 so the run log reports both totals and where the two tables' masks differ.
 """
 import datetime
@@ -23,6 +24,7 @@ import pandas as pd
 import requests
 
 from global_invest import utilities
+from global_invest.crop_provision import crop_provision_tasks
 from global_invest.pest_control import pest_control_functions as pc
 
 # FAOSTAT and FiBL name countries differently from the account where a state has a long form;
@@ -308,21 +310,45 @@ def fibl_organic_area_snapshot(p):
     return p
 
 
-def gep_calculation(p):
-    """GEP valuation for pest control: the yield benefit on organic crops, per country.
+def gep_calculation_signature(p):
+    """What the published tables are made from, so a change of base year, input, country list, setting or code
+    rebuilds them. The source notes and the FiBL snapshot's settings are left out: no value depends on them."""
+    ignore = [name for name in vars(p) if name.startswith('pest_control_')
+              and (name.endswith('_source') or name.startswith(('pest_control_fibl_download', 'pest_control_fibl_snapshot')))]
+    settings, inputs = utilities._service_settings_and_inputs(p, 'pest_control', ignore=ignore)
+    settings['gep_base_year'] = int(p.gep_base_year)
+    for name in ('df_countries_csv_path', 'gdf_countries_vector_simplified_path'):
+        inputs[name] = utilities.file_fingerprint(str(getattr(p, name)))
+    return utilities._signature(settings, inputs,
+                                light_inputs=[__file__, pc.__file__, crop_provision_tasks.__file__, utilities.__file__])
 
-    The central value per crop and country, then the Monte Carlo over the benefit, the yield ratio
-    and the group-mean price ratio. The published value is the Monte Carlo mean, with its 95
-    percent interval and the central value beside it. Conventional prices stay fixed in the draws,
-    including prices resolved above the country, which the shared table gives no spread for.
+
+def gep_calculation(p):
+    """GEP valuation for pest control: the yield benefit on organic crops at the cropland rental rate, per country.
+
+    The gross central value per crop and country, then the Monte Carlo over the benefit, the yield ratio
+    and the group-mean price ratio, then each country's total times its rental rate. The published value is
+    the Monte Carlo mean after the rate, with its 95 percent interval and the central value beside it.
+    Conventional prices stay fixed in the draws, including prices resolved above the country, which the
+    shared table gives no spread for. The rental rate is fixed too.
     """
     publish_inputs(p)
     service_results, already_done = utilities.begin_gep_calculation(p, 'pest_control')
-    if already_done:
-        return
 
     if not p.run_this:
         return p
+    gpkg_path = service_results['gep_by_country_base_year'].replace('.csv', '.gpkg')
+    by_crop_path = os.path.join(p.cur_dir, 'pest_control_by_crop_country.csv')
+    world_path = os.path.join(p.cur_dir, 'pest_control_world_uncertainty.csv')
+    coverage_path = os.path.join(p.cur_dir, 'pest_control_coverage_summary.csv')
+    outputs = [service_results['gep_by_country_base_year'], gpkg_path, by_crop_path, world_path, coverage_path]
+    # Tables made before the rental rate carry no signature, so they are rebuilt rather than republished.
+    signature = gep_calculation_signature(p)
+    signature_path = os.path.join(p.cur_dir, 'run_signature.json')
+    reason = utilities.outputs_reuse_reason(outputs, signature, signature_path)
+    if already_done and reason is None:
+        return
+    hb.log('  calculating pest_control: %s' % reason)
     base_year = int(p.gep_base_year)
     fao = read_shared_fao_table(str(p.get_path(p.pest_control_fao_values_table_path)),
                                 str(p.get_path(p.pest_control_fao_production_table_path)), base_year)
@@ -371,46 +397,53 @@ def gep_calculation(p):
     d = pc.pest_control_by_crop_country(
         organic, fao, premiums, classification.set_index('item', verify_integrity=True)['FAO_group'].to_dict(),
         name_to_iso3, yield_ratio, effect, include_cereals, base_year)
-    d.to_csv(os.path.join(p.cur_dir, 'pest_control_by_crop_country.csv'), index=False, encoding='utf-8-sig')
+    rates = pc.cropland_rental_rates(
+        crop_provision_tasks.read_annual_rental_rates(str(p.get_path(p.pest_control_cwon_annual_rental_rate_path)),
+                                                      p.pest_control_cwon_annual_rental_rate_sha256), base_year)
+    # pest_control_value is gross. The country table applies the rate, which is here for reference.
+    d.assign(rental_rate=d['iso3_r250_label'].map(rates)).to_csv(by_crop_path, index=False, encoding='utf-8-sig')
     unvalued = d[d['pest_control_value'].isna()]
     hb.log('  %d crop-country rows, %d without a value (%.0f ha): %s'
            % (len(d), len(unvalued), unvalued['organic_ha'].sum(),
               unvalued['note'].value_counts().to_dict()))
 
     premium_parameters = pc.premium_parameters_by_group(premiums)
-    labels, totals = pc.monte_carlo_by_country(d, yield_ratio, premium_parameters, effect,
-                                               int(p.pest_control_monte_carlo_draws),
-                                               int(p.pest_control_monte_carlo_seed))
-    df_gep = pd.DataFrame({'iso3_r250_label': labels,
-                           'pest_control_gep': totals.mean(axis=0),
-                           'pest_control_gep_lower': np.quantile(totals, 0.025, axis=0),
-                           'pest_control_gep_upper': np.quantile(totals, 0.975, axis=0)})
-    central = d.groupby('iso3_r250_label')['pest_control_value'].sum(min_count=1).rename('pest_control_gep_central')
-    df_gep = df_gep.merge(central, left_on='iso3_r250_label', right_index=True, how='left')
-    expected = pc.expected_value_by_country(d, yield_ratio, premium_parameters, effect)
-    world = totals.sum(axis=1)
-    summary = pd.DataFrame({'statistic': ['monte_carlo_mean', 'monte_carlo_lower', 'monte_carlo_upper', 'exact_expectation',
-                                          'central_value', 'draws', 'seed'],
-                            'value': [world.mean(), np.quantile(world, 0.025), np.quantile(world, 0.975), expected.sum(),
-                                      df_gep['pest_control_gep_central'].sum(), totals.shape[0],
-                                      int(p.pest_control_monte_carlo_seed)]})
-    summary.to_csv(os.path.join(p.cur_dir, 'pest_control_world_uncertainty.csv'), index=False, encoding='utf-8-sig')
+    labels, gross = pc.monte_carlo_by_country(d, yield_ratio, premium_parameters, effect,
+                                              int(p.pest_control_monte_carlo_draws),
+                                              int(p.pest_control_monte_carlo_seed))
+    df_gep, world = pc.rent_by_country(
+        labels, gross, d.groupby('iso3_r250_label')['pest_control_value'].sum(min_count=1), rates)
+    gross_expected = pc.expected_value_by_country(d, yield_ratio, premium_parameters, effect)
+    expected = (gross_expected * rates.reindex(gross_expected.index)).sum()
+    gross_world = gross.sum(axis=1)
+    without_rate = df_gep.loc[~df_gep['iso3_r250_label'].isin(rates.index), 'pest_control_gross_value']
+    summary = pd.DataFrame([('monte_carlo_mean', world.mean()), ('monte_carlo_lower', np.quantile(world, 0.025)),
+                            ('monte_carlo_upper', np.quantile(world, 0.975)), ('exact_expectation', expected),
+                            ('central_value', df_gep['pest_control_gep_central'].sum()),
+                            ('gross_monte_carlo_mean', gross_world.mean()),
+                            ('gross_monte_carlo_lower', np.quantile(gross_world, 0.025)),
+                            ('gross_monte_carlo_upper', np.quantile(gross_world, 0.975)),
+                            ('gross_exact_expectation', gross_expected.sum()),
+                            ('gross_value_without_a_rental_rate', without_rate.sum()),
+                            ('draws', gross.shape[0]), ('seed', int(p.pest_control_monte_carlo_seed))],
+                           columns=['statistic', 'value'])
+    summary.to_csv(world_path, index=False, encoding='utf-8-sig')
 
+    # The owner's published simulations are gross, so the reference takes the same rates to compare like with like.
     committed = hb.df_read(str(p.get_path(p.pest_control_reference_path)))
-    df_gep = df_gep.merge(
-        committed.rename(columns={'pest_control': 'pest_control_gep_reference'})[
-            ['iso3_r250_label', 'pest_control_gep_reference']],
-        on='iso3_r250_label', how='outer')
+    committed['pest_control_gep_reference'] = committed['pest_control'] * committed['iso3_r250_label'].map(rates)
+    df_gep = df_gep.merge(committed[['iso3_r250_label', 'pest_control_gep_reference']], on='iso3_r250_label', how='outer')
 
     countries = utilities.collapse_countries_to_r250(p.df_countries)
     df_gep = countries.merge(df_gep, on='iso3_r250_label', how='left')
     left_out = info['left_out'].assign(iso3_r250_label=lambda f: f['name'].map(name_to_iso3))
     df_gep = pc.qualified_country_table(
         df_gep, pc.coverage_by_country(d), left_out.groupby('iso3_r250_label')['organic_ha'].sum(),
-        ['pest_control_gep', 'pest_control_gep_lower', 'pest_control_gep_upper', 'pest_control_gep_central'])
+        ['pest_control_gep', 'pest_control_gep_lower', 'pest_control_gep_upper', 'pest_control_gep_central',
+         'pest_control_gross_value'], rates)
     df_gep['year'] = base_year
     coverage = pc.coverage_summary(df_gep, info, 'pest_control_gep')
-    coverage.to_csv(os.path.join(p.cur_dir, 'pest_control_coverage_summary.csv'), index=False, encoding='utf-8-sig')
+    coverage.to_csv(coverage_path, index=False, encoding='utf-8-sig')
     hb.log('  coverage: %s. %d crops with a benefit lack an input (%.0f ha), and %.1f%% of the area with a benefit is valued'
            % (df_gep['pest_control_coverage'].value_counts().to_dict(), df_gep['pest_control_crops_missing'].sum(),
               df_gep['pest_control_area_missing_ha'].sum(),
@@ -421,17 +454,20 @@ def gep_calculation(p):
 
     gdf = hb.df_merge(p.gdf_countries_simplified, df_gep, how='outer',
                       left_on='ee_r264_id', right_on='ee_r264_id')
-    gdf.to_file(service_results['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
+    gdf.to_file(gpkg_path, driver='GPKG')
 
     ours = df_gep['pest_control_gep'].sum()
     hb.log(f'Total pest_control GEP for base year {p.gep_base_year}: {ours:,.2f} '
            f'({int((df_gep["pest_control_gep"].fillna(0) > 0).sum())} countries), 95% interval of the world total '
-           f'{np.quantile(world, 0.025):,.2f} to {np.quantile(world, 0.975):,.2f} over {totals.shape[0]} draws; '
-           f'exact expectation {expected.sum():,.2f}; central value {df_gep["pest_control_gep_central"].sum():,.2f}')
+           f'{np.quantile(world, 0.025):,.2f} to {np.quantile(world, 0.975):,.2f} over {gross.shape[0]} draws; '
+           f'exact expectation {expected:,.2f}; central value {df_gep["pest_control_gep_central"].sum():,.2f}')
+    hb.log(f'  before the rental rate {gross_world.mean():,.2f}, of which {without_rate.sum():,.2f} in countries with no rate: '
+           f'{sorted(df_gep.loc[df_gep["pest_control_coverage"] == "no_rental_rate", "iso3_r250_label"])}')
     masks = pc.reference_masks(df_gep, 'pest_control_gep', 'pest_control_gep_reference')
     hb.log(f'  reference {df_gep["pest_control_gep_reference"].sum():,.2f} over {len(masks["both"])} shared countries. '
            f'A zero here and missing there: {masks["zero_here"]}. A value here and missing there: '
            f'{masks["value_here"]}. A value there and not here: {masks["value_there"]}')
+    utilities.write_outputs_signature(signature, signature_path)
     return True
 
 

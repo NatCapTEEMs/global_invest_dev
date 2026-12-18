@@ -324,6 +324,60 @@ def test_the_summary_splits_value_by_coverage_and_reports_the_area_share():
     assert stats['area_share_with_a_benefit_valued'] == stats['area_valued_ha'] / (stats['area_valued_ha'] + stats['area_missing_ha'])
 
 
+RATES = pd.DataFrame({'wb_code': ['A', 'B', 'C', 'E'], 'yr2018': [0.9, 0.9, 0.9, 0.9], 'yr2019': [0.25, 1.0, 0.5, 0.0]})
+
+
+def test_the_rental_rate_is_the_countrys_own_at_the_year_asked():
+    assert pc.cropland_rental_rates(RATES, 2019).to_dict() == {'A': 0.25, 'B': 1.0, 'C': 0.5, 'E': 0.0}
+
+
+@pytest.mark.parametrize('table, year, message', [
+    (RATES, 2021, 'no yr2021 column'),
+    (pd.concat([RATES, RATES.head(1)]), 2019, "lists \\['A'\\] more than once"),
+    (RATES.assign(yr2019=[0.25, 1.1, 0.5, 0.0]), 2019, 'outside 0 to 1'),
+    (RATES.assign(yr2019=[0.25, -0.1, 0.5, 0.0]), 2019, 'outside 0 to 1'),
+    (RATES.assign(yr2019=[0.25, np.nan, 0.5, 0.0]), 2019, 'blank')])
+def test_a_rental_rate_table_that_cannot_be_read_as_it_is_raises_and_is_never_clipped(table, year, message):
+    with pytest.raises(ValueError, match=message):
+        pc.cropland_rental_rates(table, year)
+
+
+def test_the_rent_is_each_countrys_gross_value_times_its_rate_once():
+    labels = np.array(['A', 'B', 'E', 'X'])
+    gross = np.array([[100.0, 10.0, 7.0, 1000.0], [300.0, 30.0, 9.0, 3000.0]])
+    table, world = pc.rent_by_country(labels, gross, pd.Series({'A': 220.0, 'B': 22.0, 'E': 8.0, 'X': 2200.0}),
+                                      pc.cropland_rental_rates(RATES, 2019))
+    t = table.set_index('iso3_r250_label')
+    # A quarter, the whole, nothing, and a country with no rate, which keeps only its gross value.
+    assert t['pest_control_gep'].tolist()[:3] == [50.0, 20.0, 0.0] and t['pest_control_gep_central'].tolist()[:3] == [55.0, 22.0, 0.0]
+    assert t['pest_control_gross_value'].tolist() == [200.0, 20.0, 8.0, 2000.0]
+    assert t.loc['X', ['pest_control_gep', 'pest_control_gep_lower', 'pest_control_gep_upper', 'pest_control_gep_central']].isna().all()
+    assert world.tolist() == [35.0, 105.0] and np.isclose(world.mean(), t['pest_control_gep'].sum())
+    for column, q in (('pest_control_gep_lower', 0.025), ('pest_control_gep_upper', 0.975)):
+        assert np.isclose(t.loc['A', column], np.quantile(0.25 * gross[:, 0], q))
+
+
+def test_the_world_interval_comes_from_the_summed_draws_not_from_the_country_limits():
+    table, world = pc.rent_by_country(np.array(['A', 'B']), np.array([[4.0, 0.0], [0.0, 1.0]]), pd.Series({'A': 2.0, 'B': 0.5}),
+                                      pc.cropland_rental_rates(RATES, 2019))
+    assert world.tolist() == [1.0, 1.0]
+    assert np.quantile(world, 0.975) < table['pest_control_gep_upper'].sum()
+
+
+def test_a_country_without_a_rate_is_named_in_the_coverage_and_a_zero_stays_a_zero():
+    rows = coverage_rows()
+    columns = ['pest_control_gep', 'pest_control_gross_value']
+    table = pd.DataFrame({'iso3_r250_label': list('ABCDEFH'), 'pest_control_gep': [1.0, 0.0, 0.0, np.nan, np.nan, np.nan, np.nan],
+                          'pest_control_gross_value': [4.0, 0.0, 0.0, np.nan, 6.0, np.nan, np.nan]})
+    rates = pc.cropland_rental_rates(RATES[RATES['wb_code'] != 'E'], 2019)
+    out = pc.qualified_country_table(table, pc.coverage_by_country(rows), pd.Series(dtype=float), columns, rates).set_index('iso3_r250_label')
+    assert out['pest_control_coverage'].to_dict() == {
+        'A': 'partial_value', 'B': 'zero_with_missing', 'C': 'complete_zero', 'D': 'missing_inputs', 'E': 'no_rental_rate',
+        'F': 'missing_inputs', 'H': 'no_organic_area'}
+    assert pd.isna(out.loc['E', 'pest_control_gep']) and out.loc['E', 'pest_control_gross_value'] == 6.0
+    assert out.loc['C', 'pest_control_gep'] == 0.0 and out.loc['A', 'pest_control_rental_rate'] == 0.25
+
+
 def test_the_group_price_ratio_parameters_follow_the_delta_method():
     values = [1.5, 1.0, 1.1]
     params = pc.premium_parameters_by_group(PREMIUMS).loc[FRUIT]
@@ -564,6 +618,23 @@ def test_the_staged_inputs_give_the_first_run_figures_to_the_cent():
     assert sorted(means[means == 0].index) == ['BTN', 'IRL', 'ISL', 'JPN', 'KHM', 'LAO', 'MLI', 'PRY', 'TJK', 'ZWE']
     assert (rows['benefit_status'] != 'unclassified').all() and len(rows) == 1466
     assert info['spikes'][['area_fao', 'item']].values.tolist() == [['Kyrgyzstan', 'Walnuts, in shell']]
+
+
+def test_the_staged_rental_rates_give_the_account_value_to_the_cent():
+    """CWoN's 2019 cropland rates on the staged gross totals. Puerto Rico is the one valued country without a rate."""
+    from global_invest.crop_provision import crop_provision_tasks
+    rows, ratio, premium, effect, _, params = staged_table()
+    _, base, _ = staged_base_data()
+    path = os.path.join(os.path.dirname(os.path.dirname(base)), params['pest_control_cwon_annual_rental_rate_path'])
+    rates = pc.cropland_rental_rates(
+        crop_provision_tasks.read_annual_rental_rates(path, params['pest_control_cwon_annual_rental_rate_sha256']), 2019)
+    labels, gross = pc.monte_carlo_by_country(rows, ratio, premium, effect, int(params['pest_control_monte_carlo_draws']),
+                                              int(params['pest_control_monte_carlo_seed']))
+    table, world = pc.rent_by_country(labels, gross, rows.groupby('iso3_r250_label')['pest_control_value'].sum(min_count=1), rates)
+    assert len(rates) == 209 and table.loc[table['pest_control_gep'].isna(), 'iso3_r250_label'].tolist() == ['PRI']
+    assert (table['pest_control_gep'] > 0).sum() == 123
+    assert round(float(table['pest_control_gross_value'].sum()), 2) == 4_973_595_176.52
+    assert round(float(table['pest_control_gep'].sum()), 2) == round(float(world.mean()), 2) == 808_402_475.17
 
 
 def test_the_staged_inputs_correct_seven_records_across_all_years():
