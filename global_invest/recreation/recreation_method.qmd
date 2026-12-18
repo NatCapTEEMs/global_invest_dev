@@ -8,17 +8,15 @@ format:
     toc: false
 ---
 
-Nature-based recreation is valued on a capital-account basis: realized visits to high-quality
-natural sites, priced at what each traveler spends to make them. The headline sums the ground
-travel of residents and of tourists to the sites, following the source's own combined total.
-The accommodation tourists stay in and the international air travel that brings them to the
-country are valued as separate additive components and published beside the total, exactly as
-the source reports them. The base year is 2019.
+Nature-based recreation is valued as the sum of four components, each a quantity times a price times the share
+owed to nature: ground travel from home, ground travel from lodging, accommodation and air travel. Values are
+price times quantity, not consumer surplus, in 2019 US dollars. The base year is 2019.
 
 ## Source
 
-The registered author code is `m-braaksma/gep_recreation` at `540f7af` (11 September 2026). No
-current write-up for this service is in the shared folder of current write-ups.
+The write-up is `Recreation 2.docx` (8 November 2026). The code source is `m-braaksma/gep_recreation`, branch
+`recreation-refactor-lambda` at `a7a9e1e` (6 November 2026), which holds the population, distance and share rules
+of the write-up. The repository's main branch is older and differs in all three.
 
 ## Quantity
 
@@ -32,16 +30,31 @@ the sums over its pixels.
 
 **Trips.** Each population pixel carries an annual trip budget: population times a
 participation level, split over distance bands within a fixed 50 km cutoff by a closed-form
-exponential decay. Participation and decay rate come per country from the demand-parameter
+exponential decay. The rings hold their distance in kilometers at every latitude: a pixel's east-west width shrinks
+with the cosine of the latitude, taken at the center of each 500-row strip as in the author's code. Participation and decay rate come per country from the demand-parameter
 table (the author's documented calibration, one worldwide group). A band's fixed budget divides evenly
 across the high-quality pixels its ring reaches. A band with no high-quality pixel in reach, and
 all demand beyond the cutoff, is tracked as unmet rather than discarded. Residents travel from their home pixels
-(WorldPop) with the full annual rate. Tourists travel from their accommodation, each
+with the full annual rate. Tourists travel from their accommodation, each
 person-night carrying the rate's daily share (a/365), built by allocating each country's
-UNWTO overnight stays over its national hotel stock, with the nearest reported year standing
-in where 2019 is unreported and a country with no overnights data in any year kept missing
+UNWTO overnight stays over its national hotel stock, with the reported year closest to 2019, within five years,
+standing in where 2019 is unreported. A country with no overnights in that range is missing
 rather than zero. The workbook's Units column reads Thousands, so the panel's numbers are
 read as thousands of person-nights, the same convention the arrivals sheet already gets.
+
+**Population.** Residents come from WorldPop 2020 on the author's 0.01 degree grid, 5.54 billion people. That map took
+its counts from 30 arc-second pixels to larger ones without rescaling them, so the module multiplies each count by 1.44,
+the ratio of the two pixel areas, as the author does. The map then holds 7.97 billion people. The factor restores the
+world total and does not guarantee the exact count along coasts or beside missing data. It applies to residents only, as
+overnight stays are already national totals. Base-year values therefore use the population of 2020, not 2019.
+
+**Country codes.** The UNWTO workbook uses some codes that differ from the account's: retired ones for Germany,
+Ethiopia, Sudan and Yemen, and island codes that belong to another island in the account's list (Curaçao, Bonaire
+and Sint Maarten). The module maps them by name. Saba, Sint Eustatius and the former Serbia and Montenegro have
+no country of their own in the list and drop out.
+
+**Air arrivals.** International arrivals by origin region, from the reported year closest to 2019, within five years,
+times the country's share arriving by air.
 
 ## Price
 
@@ -50,37 +63,52 @@ the origin country's fuel cost: the 2019 per-litre gasoline price times the IEA 
 economy of 7.1 litres per hundred kilometres (the staged table's own cost-per-km column
 applies that economy per kilometre, one hundred times too high, so the price column is read
 instead). A country without fuel-price data keeps its visits and gets a missing value,
-never free travel. **Accommodation**: overnight stays times
+never free travel. A country with a fuel price and no high-quality site receives no trips, so its ground travel is
+zero. **Accommodation**: overnight stays times
 the hotel price per person per night from the author's hybrid price surface. A price gap is
 missing, not free, and each country's price-coverage share is published beside the value.
-**Air travel**: arrivals by origin region times the staged region-to-region round-trip 2019
-airfare matrix (the author's hub-pair scrape deflated by the jet-fuel producer price index.
-This module reads it as a staged input and makes no network request).
+**Air travel**: the region-to-region round-trip fares of the author's September 2026 survey, taken to 2019
+with the US consumer price index for airline fares. The factor is the 2019 mean over September 2026,
+265.4009 / 315.948 = 0.84001, which the write-up rounds to 0.840. The staged file's own 2019 column uses a
+jet-fuel index (0.518) and is not read. The module makes no network request.
+
+## Nature's share
+
+Ground travel carries no share, as trips go to high-quality natural sites only. Accommodation and air travel
+serve many purposes, so they are multiplied by two shares:
+
+- the share of arrivals for personal purposes, by country, from UNWTO
+- 0.183, the share of EU-27 personal travelers who name the natural environment as their main reason for
+  choosing a destination (Flash Eurobarometer 499)
+
+The personal and air shares come from the reported year closest to 2019, within five years, and are measured for 168 and
+173 countries. Elsewhere the median of the country's UNWTO region stands in, and the table says which
+(`personal_share_basis`, `air_share_basis`).
 
 ## Valuation
 
 $$
-\text{GEP}_i = V^{\text{daily}}_i + V^{\text{tourist}}_i
+\text{GEP}_i = V^{\text{home}}_i + V^{\text{lodging}}_i + 0.183\, s_i \left(V^{\text{accommodation}}_i + a_i V^{\text{air}}_i\right)
 $$
 
-the source's combined total, plain addition, so a country whose fuel-cost or overnights gap
-makes either ground channel unknown has a missing total rather than a partial one presented
-as complete. Accommodation and air travel are published beside the total as separate
-additive columns with their coverage shares, as the source's own country table reports
-them. One row per country on the r250 list.
+where $s_i$ is the personal share and $a_i$ the share arriving by air. A country's total sums the components that
+can be estimated. A missing component stays missing in its own column, `components_missing` names it, and a country
+with no component has a missing total. Accommodation and air spending before the shares are kept beside the values.
 
 A tourist person-night carries the daily share of the annual participation rate, a/365 or
 about 0.28 visits per night at zero distance. This is the author's correction of the
-delivered construction, which priced each night at the full annual rate of 102.5 visits.
-The demand parameters are the author's documented calibration, one worldwide group (a 102.50 annual
-visits per capita, decay 0.167 per km) from the England, Tel Aviv and Beijing surveys.
+delivered construction, which priced each night at the full annual rate of about 102.5 visits.
+The demand parameters are the author's documented calibration, one worldwide group (a 102.4981 annual
+visits per capita, decay 0.16704 per km) from the England, Tel Aviv and Beijing surveys.
 Country-specific groups are the outstanding task the author's methods page names.
 
 ## Implementation notes
 
-The flow engine windows by country where the source windows by parameter group. The maths is
-pixel-local within the 50 km cutoff and country ids partition each group's pixels, so the two
-give the same flows, pinned by a test that computes both formulations on one toy grid. The
+The flow engine windows by country and latitude strip where the source windows by parameter group and tile. The
+strips are the source's own: each group's run from its first row to its last. The maths is pixel-local within the 50 km
+cutoff and the windows partition each group's pixels, so the two give the same flows, pinned by a test that computes
+both formulations on one toy grid near the equator and at 60 degrees. On the real maps the
+flows match the author's in every country. The
 source also computes a distance-to-site transform its engine never reads. That step is not
 ported.
 
@@ -88,45 +116,62 @@ ported.
 
 All paths and parameters come from `es_parameters.csv` under the `recreation` service key:
 the six land-cover share rasters, the protected-area share, distance-to-road, the road-length
-reference grid, WorldPop, the fuel-cost table, the UNWTO all-data workbook, the hotel-points
+reference grid, the population map and its count factor, the fuel-cost table, the UNWTO all-data workbook, the hotel-points
 vector, the demand-parameter table, the hotel-price surface, the region crosswalk and the
 staged airfare matrix, each with a source row beside it.
 
 ## Output
 
 `gep_calculation` writes `gep_by_country_base_year.csv` into its own task directory, holding the
-r250 identifiers and attributes, `year`, `daily_visits`, `daily_value`, `tourist_visits`,
-`tourist_value`, `accommodation_value` with `price_coverage_share`, `air_travel_value` with
-`arrivals_coverage_share`, and `recreation_gep`.
+r250 identifiers and attributes, `year`, `daily_visits`, `daily_value` (ground travel from home), `tourist_visits`,
+`tourist_value` (ground travel from lodging), `accommodation_value` with `price_coverage_share`, `air_travel_value`
+with `arrivals_coverage_share`, `recreation_gep`, `components_estimated`, `components_missing`,
+`accommodation_spending`, `air_travel_spending`, and the personal and air shares with their basis.
+
+A project whose overnight stays were made before the country-code map or under a longer year limit stops with a
+message asking for a new project folder. Each ground-travel pass also records a hash of every input and its settings, and
+a project whose saved flows come from another population map, parameter table or distance rule stops the same way.
 
 ## Coverage
 
-The published table is one row for each of the account's 250 countries, base year 2019, in 2019
-USD. `recreation_gep` carries 133 values, totalling \$82,305,148,173.38, and 117 are missing,
-with no zeros. 88 of the missing have no ground-travel value, and 29 have one
-(\$14,456,703,834.16 in all) but no overnights data, so their total is unknown. Beside the total,
-ground travel of residents is \$95,333,386,483.97 over 162 countries, of tourists
-\$1,428,465,523.58 over 133, accommodation \$981,749,274,587.38 over 161 and air travel
-\$526,782,449,494.52 over 191.
+From the full calculation of 18 December 2026 with the inputs and rules above. The site, hotel and country maps were reused
+from 5 October 2026, as neither their code nor their sources changed.
+
+| Component | 2019 US dollars | Countries |
+|---|---|---|
+| Ground travel from home | \$167,130,673,628 | 169 |
+| Ground travel from lodging | \$1,687,342,408 | 113 |
+| Accommodation | \$159,640,148,902 | 131 |
+| Air travel | \$71,385,217,817 | 202 |
+| **Total** | **\$399,843,382,754** | **213** |
+
+Of the 213 countries, 112 have all four components (\$332.18bn) and 101 have a partial total. 37 have none. Libya and
+Wallis and Futuna have a total of zero: a fuel price, no high-quality site and no other component.
+
+Residents make 161.6 billion of the 816.8 billion trips in their budget. The rest is unmet: no high-quality site lies
+within reach, or the trip is longer than 50 km.
 
 ## Reproduction
 
-The saved site tables, summed by country with the missing-cost and overnights masks applied,
-reproduce all 250 published rows. That checks the last step only. The site ranks, population
-and flow rasters are not rebuilt.
+The calculation gives the author's value for every country and component, and the same countries are missing in each.
+The totals differ by \$86. The largest country gap is \$35, in Japan (0.0000001%), and 68 countries differ by more than
+\$1. Almost all of it is in ground travel from home, where the maps store values in single precision.
+
+The submitted country values sum to \$399,843,382,676. They match this table in all 213 countries, once each value is
+paired with its own country, and their footnotes name the same missing components.
+
+Both calculations share the method, the 2020 population map, the survey parameters and the fares. The agreement shows
+that the method is reproduced, not that it is right.
 
 ## What is open
 
-Three losses of value, each measured on the saved site tables, are with the authors (open
-question 18):
-
 - Trips from origin countries with no fuel price carry zero value into destinations that are
   otherwise valued and published. Its size is not measured.
-- 853 sites whose pixels lie mostly outside every country are dropped, \$2.10bn of ground travel
-  and \$0.06bn of tourist travel.
-- A country missing its overnights data loses its whole total, \$14.46bn of ground travel in 29
-  countries.
+- 191 of 86,145 sites have no pixel in any country. Their value is in no country total, \$0.37bn of ground travel from
+  home and \$0.01bn from lodging.
+- The population factor of 1.44 is geometric. The map's own production log is not available, so the count lost at
+  coasts is not measured.
 
-A site that crosses a border goes wholly to the country holding most of its pixels, as in the
-author's code. 4,179 of 86,145 sites cross a border, moving \$0.76bn of ground travel between
-country pairs, largely offsetting.
+A site that crosses a border goes wholly to the country holding most of its pixels inside any country, as in the
+author's code. 1,046 sites cross a border, and \$1.32bn of ground travel from home is credited to a country other than the
+one holding the pixel.

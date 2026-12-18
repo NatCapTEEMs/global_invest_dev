@@ -5,19 +5,18 @@ The method is the author's zonal travel-cost rewrite; tasks publish their own in
 (the country-id raster is iso3_r250_id, so the aggregation surface and the one-row-per-country
 collapse coincide).
 
-The flow engine windows by COUNTRY where the source windows by parameter group. The maths is
+The flow engine windows by COUNTRY and latitude strip where the source windows by parameter group and tile. The maths is
 pixel-local within the fixed 50 km cutoff and the country ids partition every group's pixels,
 so the two give the same flows (convolution is linear over the partition); a test pins that on
 a shared toy grid. Country windows are smaller: a worldwide archetype group's window is the
 whole globe, a country's window is the country plus a 50 km buffer. Convolutions run in memory
-(scipy fftconvolve) on those windows instead of through file-based tiles. The source also
-computes a global distance-to-site transform its engine never reads; that step is not ported.
+(scipy fftconvolve) on those windows instead of through file-based tiles.
 
 Data staging map (drive Recreation/data/ tree -> base_data/global_invest/recreation/):
 0_inputs/* -> the module root; 0_processed_raster_inputs/<sub>/* -> <sub>/*. File names are
 kept EXACTLY as shipped (including the fuel-cost CSV's spelling) so staging is a copy, not a
 rename layer. The airfare matrix is the author's own staged scrape output; the scraper stays
-in his repository, so this module makes no network request.
+in the author's repository, so this module makes no network request.
 """
 import os
 
@@ -150,31 +149,26 @@ def read_unwto_sheets(path):
     return sheets
 
 
-def read_unwto_arrivals_sheet(path):
-    """The Inbound Tourism-Regions sheet read from its own header row (same banner rule)."""
-    banner_sheet = pd.read_excel(path, sheet_name='Inbound Tourism-Regions')
-    return pd.read_excel(path, sheet_name='Inbound Tourism-Regions',
+def read_unwto_arrivals_sheet(path, sheet_name='Inbound Tourism-Regions'):
+    """An inbound-arrivals sheet (by region, purpose or transport) read from its own header row (same banner rule)."""
+    banner_sheet = pd.read_excel(path, sheet_name=sheet_name)
+    return pd.read_excel(path, sheet_name=sheet_name,
                          skiprows=rf.unwto_header_row_index(banner_sheet))
 
 
 # --- The flow engine ---
-def convert_pixel_size_to_km(raster_path, pixel_size_native):
-    """The raster's pixel size in kilometres: geographic rasters take the mean of the
-    latitude and the centre-latitude longitude degree lengths, projected ones their linear
-    unit, exactly as the source converts."""
+def pixel_height_km(raster_path):
+    """The raster's north-south pixel size in kilometers, and whether its grid is in degrees."""
     info = pygeoprocessing.get_raster_info(raster_path)
+    pixel_size_native = abs(info['pixel_size'][1])
     srs = osr.SpatialReference()
     srs.ImportFromWkt(info['projection_wkt'])
     if srs.IsGeographic():
-        bbox = info['bounding_box']
-        center_lat = (bbox[1] + bbox[3]) / 2.0
-        km_per_degree_lat = 111.32
-        km_per_degree_lon = 111.32 * np.cos(np.radians(center_lat))
-        return pixel_size_native * (km_per_degree_lat + km_per_degree_lon) / 2.0
+        return pixel_size_native * rf.KM_PER_DEGREE, True
     linear_unit_name = srs.GetLinearUnitsName()
     if linear_unit_name and 'kilomet' in linear_unit_name.lower():
-        return pixel_size_native
-    return pixel_size_native / 1000.0
+        return pixel_size_native, False
+    return pixel_size_native / 1000.0, False
 
 
 def assert_rasters_aligned(reference_path, other_paths_by_name, tolerance=1e-6):
@@ -230,18 +224,20 @@ def accumulate_window(band, xoff, yoff, window_contribution):
 
 
 def calculate_recreation_flows(inputs, outputs, country_to_group_map, group_params,
-                               max_distance_km, max_bands):
+                               max_distance_km, max_bands, population_count_scale=1.0):
     """The banded flow model over per-country windows; maths as the source per pixel.
 
-    Per population pixel with its country's (a, b): budget = pop * a; each band's share is
+    Per population pixel with its country's (a, b): budget = pop * population_count_scale * a; each band's share is
     the closed-form CDF difference; a band's fixed budget splits evenly over the high-quality
     pixels its ring reaches (any country's pixels -- the window is buffered by the cutoff); no
     high-quality pixel in reach makes the share unmet; value prices the round trip to the band
     midpoint at the origin country's per-km fuel cost; demand beyond the cutoff is
-    unconditionally unmet. Visits and value land on the high-quality pixels, and
+    unconditionally unmet. On a degree grid each five-degree strip has its own east-west pixel size,
+    so a ring keeps its distance at every latitude. Visits and value land on the high-quality pixels, and
     `write_site_table` then sums them over the dissolved sites.
 
-    inputs: 'hq_sites', 'hq_sites_dissolved', 'population', 'country_id', 'country_costs'.
+    inputs: 'hq_sites', 'hq_sites_dissolved', 'population', 'country_id', 'country_costs', and
+            'country_ids', the account's countries, for the list of gaps.
     outputs: 'visits', 'value', 'unmet' rasters; 'site_table', 'group_table',
              'missing_cost_iso3' CSVs.
     """
@@ -253,7 +249,8 @@ def calculate_recreation_flows(inputs, outputs, country_to_group_map, group_para
     if abs(px_x - px_y) > 1e-9 * max(px_x, px_y):
         raise ValueError('population raster has non-square pixels; the ring geometry assumes '
                          'one pixel_size_km for both axes')
-    pixel_size_km = convert_pixel_size_to_km(inputs['population'], px_x)
+    dy_km, is_geographic = pixel_height_km(inputs['population'])
+    geotransform = raster_info['geotransform']
     pop_nodata = raster_info['nodata'][0]
     n_cols, n_rows = raster_info['raster_size']
 
@@ -271,15 +268,22 @@ def calculate_recreation_flows(inputs, outputs, country_to_group_map, group_para
     country_nodata = pygeoprocessing.get_raster_info(inputs['country_id'])['nodata'][0]
     bboxes = scan_id_bboxes(inputs['country_id'], country_nodata)
 
-    # The cutoff and band edges are the same for every group (b only shapes the split), so
-    # the ring kernels are built once.
-    cutoff_km, edges = rf.compute_group_bands(pixel_size_km, max_distance_km, max_bands)
+    # The cutoff and band edges are the same for every group (b only shapes the split). As in the source,
+    # a group's strips run from its first row to its last, and each ring takes its strip's center latitude.
+    cutoff_km, edges = rf.compute_group_bands(dy_km, max_distance_km, max_bands)
     n_bands = len(edges) - 1
-    kernels = [rf.ring_kernel_array(edges[k], edges[k + 1], pixel_size_km)
-               for k in range(n_bands)]
-    buffer_px = int(np.ceil(cutoff_km / pixel_size_km))
+    strips_by_group = {}
+    for group_id in set(country_to_group_map.values()):
+        rows = [bboxes[c][:2] for c in bboxes if country_to_group_map.get(c) == group_id]
+        if rows:
+            first_row, last_row = min(row[0] for row in rows), max(row[1] for row in rows)
+            strips_by_group[group_id] = rf.latitude_strips(first_row, last_row) if is_geographic else [(first_row, last_row)]
+    kernels_by_dx = {}
 
-    no_params, no_cost = [], []
+    # Every country of the account is checked, so one the loop below never reaches is still a gap and not a zero.
+    every_country = set(bboxes) | set(country_to_group_map) | {int(c) for c in inputs.get('country_ids', [])}
+    no_params = sorted(c for c in every_country if country_to_group_map.get(c) not in group_params)
+    no_cost = sorted(c for c in every_country if not np.isfinite(cost_map.get(c, np.nan)))
     group_qa = {}
 
     hq_nodata = pygeoprocessing.get_raster_info(inputs['hq_sites'])['nodata'][0]
@@ -295,70 +299,79 @@ def calculate_recreation_flows(inputs, outputs, country_to_group_map, group_para
         group_id = country_to_group_map.get(country_id)
         params = group_params.get(group_id) if group_id is not None else None
         if params is None:
-            no_params.append(country_id)
             continue
         a, b = params['a'], params['b']
-        cost_per_km = cost_map.get(country_id)
-        if cost_per_km is None or not np.isfinite(cost_per_km):
-            no_cost.append(country_id)
+        cost_per_km = cost_map.get(country_id, np.nan)
+        if not np.isfinite(cost_per_km):
             cost_per_km = 0.0
 
         r0, r1, c0, c1 = bboxes[country_id]
-        r0b, r1b = max(r0 - buffer_px, 0), min(r1 + buffer_px + 1, n_rows)
-        c0b, c1b = max(c0 - buffer_px, 0), min(c1 + buffer_px + 1, n_cols)
-        xoff, yoff, wx, wy = c0b, r0b, c1b - c0b, r1b - r0b
-
-        pop_sub = pop_band.ReadAsArray(xoff, yoff, wx, wy).astype(np.float64)
-        country_sub = country_band.ReadAsArray(xoff, yoff, wx, wy)
-        hq_sub = hq_band.ReadAsArray(xoff, yoff, wx, wy)
-
-        valid = (pop_sub != pop_nodata) & ~np.isnan(pop_sub) & (pop_sub > 0) \
-            & (country_sub == country_id)
-        budget = np.where(valid, pop_sub * a, 0.0)
-        site_ind = (hq_sub == 1).astype(np.float32) if hq_nodata is None \
-            else ((hq_sub != hq_nodata) & (hq_sub == 1)).astype(np.float32)
-
-        visits_accum = np.zeros_like(pop_sub)
-        value_accum = np.zeros_like(pop_sub)
-        unmet_total = np.zeros_like(pop_sub)
-        realized_sum = 0.0
-
-        for k in range(n_bands):
-            r_lo, r_hi = edges[k], edges[k + 1]
-            r_mid = 0.5 * (r_lo + r_hi)
-            band_share = rf.cdf_exp(r_hi, b) - rf.cdf_exp(r_lo, b)
-            q_band = budget * band_share
-
-            denom = signal.fftconvolve(site_ind.astype(np.float64), kernels[k].astype(np.float64),
-                                       mode='same')
-            denom_safe = np.where(denom > 1e-6, denom, np.nan)
-
-            q_visits = np.where(np.isfinite(denom_safe), q_band / denom_safe, 0.0)
-            q_value = q_visits * cost_per_km * 2.0 * r_mid
-
-            no_site_in_ring = ~np.isfinite(denom_safe) & valid
-            unmet_total[no_site_in_ring] += q_band[no_site_in_ring]
-            realized_sum += float(q_band[valid & ~no_site_in_ring].sum())
-
-            visits_accum += signal.fftconvolve(q_visits, kernels[k].astype(np.float64),
-                                               mode='same') * site_ind
-            value_accum += signal.fftconvolve(q_value, kernels[k].astype(np.float64),
-                                              mode='same') * site_ind
-
-        beyond_share = 1.0 - rf.cdf_exp(cutoff_km, b)
-        unmet_total += np.where(valid, budget * beyond_share, 0.0)
-
         qa = group_qa.setdefault(group_id, {
             'param_group': group_id, 'participation_param_a': a, 'distance_param_b': b,
-            'cutoff_km': cutoff_km, 'n_bands': n_bands,
+            'cutoff_km': cutoff_km, 'n_bands': n_bands, 'population_count_scale': population_count_scale,
             'budget_total': 0.0, 'realized_total': 0.0, 'unmet_total': 0.0})
-        qa['budget_total'] += float(budget.sum())
-        qa['realized_total'] += realized_sum
-        qa['unmet_total'] += float(unmet_total.sum())
 
-        accumulate_window(out_handles['visits'][1], xoff, yoff, visits_accum.astype(np.float32))
-        accumulate_window(out_handles['value'][1], xoff, yoff, value_accum.astype(np.float32))
-        accumulate_window(out_handles['unmet'][1], xoff, yoff, unmet_total.astype(np.float32))
+        for strip_first, strip_last in strips_by_group[group_id]:
+            s0, s1 = max(r0, strip_first), min(r1, strip_last)
+            if s0 > s1:
+                continue
+            if is_geographic:
+                latitude = geotransform[3] + 0.5 * (strip_first + strip_last + 1) * geotransform[5]
+                dx_km = rf.east_west_pixel_km(latitude, dy_km)
+            else:
+                dx_km = dy_km
+            if dx_km not in kernels_by_dx:
+                kernels_by_dx[dx_km] = [
+                    rf.ring_kernel_array(edges[k], edges[k + 1], dx_km, dy_km).astype(np.float64) for k in range(n_bands)]
+            kernels = kernels_by_dx[dx_km]
+            buffer_x, buffer_y = int(np.ceil(cutoff_km / dx_km)), int(np.ceil(cutoff_km / dy_km))
+            columns = c0 + np.flatnonzero(
+                (country_band.ReadAsArray(int(c0), int(s0), int(c1 - c0 + 1), int(s1 - s0 + 1)) == country_id).any(axis=0))
+            # A country split by the date line spans every column, so distant parts get their own windows.
+            for first_col, last_col in rf.column_runs(columns, 2 * buffer_x):
+                yoff, xoff = int(max(s0 - buffer_y, 0)), int(max(first_col - buffer_x, 0))
+                wy = int(min(s1 + buffer_y + 1, n_rows)) - yoff
+                wx = int(min(last_col + buffer_x + 1, n_cols)) - xoff
+
+                pop_sub = pop_band.ReadAsArray(xoff, yoff, wx, wy).astype(np.float64)
+                country_sub = country_band.ReadAsArray(xoff, yoff, wx, wy)
+                # The margin is read for its sites. Its people belong to the window that owns them.
+                own = np.zeros((wy, wx), dtype=bool)
+                own[s0 - yoff:s1 - yoff + 1, first_col - xoff:last_col - xoff + 1] = True
+                valid = (pop_sub != pop_nodata) & ~np.isnan(pop_sub) & (pop_sub > 0) \
+                    & (country_sub == country_id) & own
+                if not valid.any():
+                    continue
+                hq_sub = hq_band.ReadAsArray(xoff, yoff, wx, wy)
+                budget = np.where(valid, pop_sub * population_count_scale * a, 0.0)
+                site_ind = (hq_sub == 1).astype(np.float64) if hq_nodata is None \
+                    else ((hq_sub != hq_nodata) & (hq_sub == 1)).astype(np.float64)
+                del pop_sub, country_sub, hq_sub
+
+                visits_accum = np.zeros((wy, wx))
+                value_accum = np.zeros((wy, wx))
+                unmet_total = np.where(valid, budget * (1.0 - rf.cdf_exp(cutoff_km, b)), 0.0)
+                realized_sum = 0.0
+                for k in range(n_bands):
+                    r_lo, r_hi = edges[k], edges[k + 1]
+                    band_share = rf.cdf_exp(r_hi, b) - rf.cdf_exp(r_lo, b)
+                    q_band = budget * band_share
+                    n_sites = signal.fftconvolve(site_ind, kernels[k], mode='same')
+                    has_site = n_sites > 1e-6
+                    unmet_total += np.where(has_site, 0.0, q_band)
+                    realized_sum += float(q_band[has_site].sum())
+                    q_visits = np.divide(q_band, n_sites, out=np.zeros_like(q_band), where=has_site)
+                    visits = signal.fftconvolve(q_visits, kernels[k], mode='same') * site_ind
+                    visits_accum += visits
+                    # The fuel cost and the band midpoint are the same for every trip of this country and band.
+                    value_accum += visits * cost_per_km * (r_lo + r_hi)
+
+                qa['budget_total'] += float(budget.sum())
+                qa['realized_total'] += realized_sum
+                qa['unmet_total'] += float(unmet_total.sum())
+                accumulate_window(out_handles['visits'][1], xoff, yoff, visits_accum.astype(np.float32))
+                accumulate_window(out_handles['value'][1], xoff, yoff, value_accum.astype(np.float32))
+                accumulate_window(out_handles['unmet'][1], xoff, yoff, unmet_total.astype(np.float32))
 
     for key in ('visits', 'value', 'unmet'):
         out_handles[key][1].FlushCache()
@@ -370,14 +383,20 @@ def calculate_recreation_flows(inputs, outputs, country_to_group_map, group_para
 
     hb.log('recreation flows: %d countries computed, %d with no demand parameters, %d priced '
            'at zero for missing fuel cost (value set missing downstream)'
-           % (len(bboxes) - len(no_params), len(no_params), len(no_cost)))
-    pd.DataFrame({'iso3_r250_id': sorted(no_cost)}).to_csv(outputs['missing_cost_iso3'],
-                                                           index=False)
+           % (sum(c in country_to_group_map for c in bboxes), len(no_params), len(no_cost)))
+    pd.DataFrame([(c, rf.NO_DEMAND_PARAMETERS) for c in no_params] + [(c, rf.NO_FUEL_PRICE) for c in no_cost if c not in no_params],
+                 columns=['iso3_r250_id', 'reason']).sort_values('iso3_r250_id').to_csv(outputs['missing_cost_iso3'], index=False)
     pd.DataFrame(sorted(group_qa.values(), key=lambda row: row['param_group'])).to_csv(
         outputs['group_table'], index=False)
     write_site_table(inputs['hq_sites'], inputs['country_id'], outputs['visits'],
                      outputs['value'], outputs['site_table'],
                      site_id_path=inputs.get('hq_sites_dissolved'))
+
+
+def majority_country(country_ids):
+    """The country holding most of a site's pixels. Pixels outside every country count only when all are."""
+    inside = country_ids[country_ids > 0]
+    return inside.value_counts().idxmax() if len(inside) else 0
 
 
 def write_site_table(hq_sites_path, country_id_path, visits_path, value_path, output_path,
@@ -427,7 +446,7 @@ def write_site_table(hq_sites_path, country_id_path, visits_path, value_path, ou
         per_pixel = per_pixel.groupby('site_id').agg(
             visits=('visits', 'sum'), value=('value', 'sum'),
             pixel_count=('visits', 'size'),
-            iso3_r250_id=('iso3_r250_id', lambda s: s.value_counts().idxmax())).reset_index()
+            iso3_r250_id=('iso3_r250_id', majority_country)).reset_index()
     per_pixel.to_csv(output_path, index=False)
 
 
@@ -496,9 +515,21 @@ def recreation_sites(p):
     return True
 
 
+def check_overnights_follow_the_parameters(substitution_rows, max_year_distance):
+    """Raise when saved overnights were made before the UNWTO code map or under another year limit.
+
+    The site flows and the accommodation value are built on them, so a mixed project would publish
+    old and new countries side by side.
+    """
+    ids = set(substitution_rows['iso3_r250_id'].astype(int))
+    if 276 not in ids or (substitution_rows['year_distance'] > max_year_distance).any():
+        raise ValueError('this project holds overnight stays made before the UNWTO code map or with a longer year '
+                         'limit than %d. Run recreation in a new project folder.' % max_year_distance)
+
+
 def overnight_allocation(p):
-    """UNWTO national overnights allocated to hotel pixels, with the nearest reported year
-    standing in where the base year is unreported; also rasterizes the r250 country ids (the
+    """UNWTO national overnights allocated to hotel pixels, with the nearest reported year within
+    recreation_max_year_distance standing in where the base year is unreported; also rasterizes the r250 country ids (the
     id raster every downstream task keys on). The substitution and missing-country reports
     are what keep a data gap distinguishable from zero tourism."""
     publish_inputs(p)
@@ -525,7 +556,7 @@ def overnight_allocation(p):
             overnight_df = rf.clean_unwto_data(read_unwto_sheets(p.recreation_unwto_path))
             overnight_df.to_csv(p.recreation_unwto_panel_path, index=False)
         country_overnights_map, substitution_rows = rf.build_country_overnights_map(
-            overnight_df, int(p.gep_base_year))
+            overnight_df, int(p.gep_base_year), int(p.recreation_max_year_distance))
         exact = sum(1 for row in substitution_rows if row['year_distance'] == 0)
         hb.log('recreation: overnight totals mapped for %d countries (%d at %d exactly, %d '
                'from a substitute year; %.4g total overnights)'
@@ -540,6 +571,8 @@ def overnight_allocation(p):
                          - set(int(k) for k in country_overnights_map))
         pd.DataFrame({'iso3_r250_id': missing}).to_csv(
             p.recreation_missing_overnights_path, index=False)
+    check_overnights_follow_the_parameters(pd.read_csv(p.recreation_overnights_substitution_path),
+                                           int(p.recreation_max_year_distance))
     return True
 
 
@@ -555,6 +588,36 @@ def _flow_io(p, task_dir):
     params_df = pd.read_csv(str(p.get_path(p.recreation_demand_params_path)))
     country_to_group_map, group_params = rf.validate_recreation_params(params_df)
     return outputs, country_to_group_map, group_params
+
+
+def site_flows(p, population_path, population_count_scale, outputs, country_to_group_map, group_params):
+    """Run one flow pass, or reuse it when its recorded inputs and settings are the ones in force.
+
+    The signature holds a content hash of the population map, sites, countries, fuel prices and parameter table, and the
+    settings of the distance method. A project with flows made from anything else stops, as its other tasks may be
+    just as old.
+    """
+    inputs = {'hq_sites': p.recreation_hq_sites_path, 'hq_sites_dissolved': p.recreation_hq_sites_dissolved_path,
+              'population': str(population_path), 'country_id': p.recreation_country_id_path,
+              'country_costs': str(p.get_path(p.recreation_fuel_cost_path))}
+    settings = {'population_count_scale': float(population_count_scale), 'max_distance_km': float(p.recreation_max_distance_km),
+                'max_bands': int(p.recreation_max_bands), 'strip_rows': rf.RECREATION_STRIP_ROWS,
+                'km_per_degree': rf.KM_PER_DEGREE, 'min_pixel_width_share': rf.RECREATION_MIN_PIXEL_WIDTH_SHARE,
+                'liters_per_km': rf.GFEI_LITERS_PER_KM, 'demand_parameters': [[g, v['a'], v['b']] for g, v in sorted(group_params.items())]}
+    fingerprints = {name: utilities.file_fingerprint(path) for name, path in inputs.items()}
+    fingerprints['demand_table'] = utilities.file_fingerprint(str(p.get_path(p.recreation_demand_params_path)))
+    signature = {'settings': settings, 'inputs': fingerprints}
+    signature_path = os.path.join(os.path.dirname(outputs['visits']), 'flow_signature.json')
+    paths = list(outputs.values())
+    reason = utilities.outputs_reuse_reason(paths, signature, signature_path)
+    if reason is None:
+        return
+    if hb.path_all_exist(paths):
+        raise ValueError('the saved site flows cannot be reused: %s. Run recreation in a new project folder.' % reason)
+    calculate_recreation_flows(
+        dict(inputs, country_ids=utilities.collapse_countries_to_r250(p.df_countries)['iso3_r250_id']), outputs,
+        country_to_group_map, group_params, settings['max_distance_km'], settings['max_bands'], settings['population_count_scale'])
+    utilities.write_outputs_signature(signature, signature_path)
 
 
 def _register_flow_rasters_on_pyramid(p, outputs, prefix):
@@ -580,15 +643,8 @@ def daily_recreation(p):
     if not p.run_this:
         return
     outputs, country_to_group_map, group_params = _flow_io(p, p.cur_dir)
-    if not hb.path_all_exist(list(outputs.values())):
-        calculate_recreation_flows(
-            {'hq_sites': p.recreation_hq_sites_path,
-                'hq_sites_dissolved': p.recreation_hq_sites_dissolved_path,
-                'population': str(p.get_path(p.recreation_population_path)),
-                'country_id': p.recreation_country_id_path,
-                'country_costs': str(p.get_path(p.recreation_fuel_cost_path))},
-            outputs, country_to_group_map, group_params,
-            float(p.recreation_max_distance_km), int(p.recreation_max_bands))
+    site_flows(p, p.get_path(p.recreation_population_path), p.recreation_population_count_scale, outputs, country_to_group_map,
+               group_params)
     _register_flow_rasters_on_pyramid(p, outputs, 'recreation_daily')
     return True
 
@@ -604,15 +660,9 @@ def tourist_recreation(p):
     if not p.run_this:
         return
     outputs, country_to_group_map, group_params = _flow_io(p, p.cur_dir)
-    if not hb.path_all_exist(list(outputs.values())):
-        calculate_recreation_flows(
-            {'hq_sites': p.recreation_hq_sites_path,
-                'hq_sites_dissolved': p.recreation_hq_sites_dissolved_path,
-                'population': p.recreation_overnights_path,
-                'country_id': p.recreation_country_id_path,
-                'country_costs': str(p.get_path(p.recreation_fuel_cost_path))},
-            outputs, country_to_group_map, rf.per_night_group_params(group_params),
-            float(p.recreation_max_distance_km), int(p.recreation_max_bands))
+    # Stays are national totals, so they carry no population scale.
+    site_flows(p, p.recreation_overnights_path, 1.0, outputs, country_to_group_map,
+               rf.per_night_group_params(group_params))
     _register_flow_rasters_on_pyramid(p, outputs, 'recreation_tourist')
     return True
 
@@ -708,108 +758,110 @@ def accommodation_value(p):
 
 
 def air_travel_value(p):
-    """International arrivals by origin region, priced at the staged region-to-region 2019
-    airfare matrix. The matrix is the author's own scrape output deflated by the jet-fuel
-    PPI; this task reads it as a staged input and makes no network request."""
+    """International arrivals by air by origin region, priced at region-to-region airfares of 2019, and
+    the shares of arrivals by air and for personal purposes. The fares are the author's survey of
+    September 2026 times recreation_airfare_2019_factor; the staged matrix's own 2019 column uses a
+    jet-fuel index instead and is not read. This task makes no network request."""
     publish_inputs(p)
-    p.air_travel_table_path = os.path.join(p.cur_dir, 'air_travel_value_by_country.csv')
+    p.air_travel_table_path = os.path.join(p.cur_dir, 'air_travel_spending_by_country.csv')
+    p.recreation_personal_share_path = os.path.join(p.cur_dir, 'personal_share_by_country.csv')
     if not p.run_this:
         return
-    if hb.path_exists(p.air_travel_table_path):
-        return True
+    if hb.path_all_exist([p.air_travel_table_path, p.recreation_personal_share_path]):
+        # A table without the arrivals year was made before the year limit, so it is rebuilt.
+        if 'arrivals_year' in hb.df_read(p.air_travel_table_path).columns:
+            return True
     arrivals = rf.clean_unwto_arrivals_by_region(
         read_unwto_arrivals_sheet(p.recreation_unwto_path))
     crosswalk = pd.read_csv(str(p.get_path(p.recreation_region_crosswalk_path)))[
         ['iso3_r250_id', 'unwto_region']]
     airfare = pd.read_csv(str(p.get_path(p.recreation_airfare_matrix_path)))[
-        ['origin_region', 'destination_region', 'predicted_fare_2019_usd']]
+        ['origin_region', 'destination_region', 'average_fare_usd_current']]
+    airfare['predicted_fare_2019_usd'] = airfare['average_fare_usd_current'] * float(p.recreation_airfare_2019_factor)
+    shares = {label: rf.travel_shares(read_unwto_arrivals_sheet(p.recreation_unwto_path, sheet_name), label, crosswalk,
+                                      int(p.gep_base_year), int(p.recreation_max_year_distance))
+              for label, sheet_name in (('Air', 'Inbound Tourism-Transport'), ('Personal', 'Inbound Tourism-Purpose'))}
     country_df = rf.air_travel_value_by_country(arrivals, crosswalk, airfare,
-                                                int(p.gep_base_year))
+                                                int(p.gep_base_year), shares['Air'],
+                                                int(p.recreation_max_year_distance))
     country_df.to_csv(p.air_travel_table_path, index=False)
-    hb.log('recreation: arrivals-by-region data usable for %d countries' % len(country_df))
+    shares['Personal'].to_csv(p.recreation_personal_share_path, index=False)
+    hb.log('recreation: arrivals-by-region data usable for %d countries; share by air measured in %d, personal share in %d'
+           % (len(country_df), (shares['Air']['share_basis'] == 'measured').sum(),
+              (shares['Personal']['share_basis'] == 'measured').sum()))
     return True
 
 
 def gep_calculation(p):
-    """GEP valuation for recreation: ground travel summed, the other channels beside it.
+    """GEP valuation for recreation: four components, each in its own column, and their sum.
 
-    recreation_gep follows the source's combined total: resident daily value plus tourist
-    ground-travel value, with accommodation and air travel published as separate additive
-    columns rather than folded in. The sum is plain addition, so a country whose fuel-cost
-    or overnights gap makes either ground channel unknown gets a missing total rather than
-    a partial one presented as complete.
+    recreation_gep follows the write-up: ground travel from home, ground travel from lodging,
+    accommodation and air travel. The last two are spending times the personal-travel share times
+    recreation_nature_share, and the spending stays beside them. A country's total sums the
+    components that can be estimated. components_estimated and components_missing say which
+    those are, so a partial total is never read as a complete one.
 
     The per-channel conventions follow the source's aggregation: a country with no fuel-cost
-    data gets a missing travel value rather than a free-travel zero; a country with no UNWTO
+    data gets a missing travel value rather than a free-travel zero, and one with a fuel price and
+    no high-quality site gets a zero; a country with no UNWTO
     overnights in any year gets missing tourist and accommodation channels, never zeros; a
     country without arrivals-by-region data gets a missing air channel. The tourist flow
     prices each person-night at the daily share of the annual participation rate (a/365).
     """
     publish_inputs(p)
     service_results, already_done = utilities.begin_gep_calculation(p, 'recreation')
-    if already_done:
-        return
-
     if not p.run_this:
         return p
-    daily = pd.read_csv(p.daily_recreation_site_table_path).groupby('iso3_r250_id').agg(
-        daily_visits=('visits', 'sum'), daily_value=('value', 'sum')).reset_index()
-    tourist = pd.read_csv(p.tourist_recreation_site_table_path).groupby('iso3_r250_id').agg(
-        tourist_visits=('visits', 'sum'), tourist_value=('value', 'sum')).reset_index()
-    df = daily.merge(tourist, on='iso3_r250_id', how='outer').fillna(0.0)
-    # Band convolution round-trips accumulate float32 noise that can leave a true-zero flow
-    # as a tiny negative; clamp rather than publish a sign that reads as negative demand.
-    for col in ('daily_visits', 'daily_value', 'tourist_visits', 'tourist_value'):
-        df[col] = df[col].clip(lower=0.0)
-
-    missing_cost_daily = pd.read_csv(p.daily_recreation_missing_cost_path)['iso3_r250_id']
-    missing_cost_tourist = pd.read_csv(p.tourist_recreation_missing_cost_path)['iso3_r250_id']
-    df.loc[df['iso3_r250_id'].isin(missing_cost_daily), 'daily_value'] = np.nan
-    df.loc[df['iso3_r250_id'].isin(missing_cost_tourist), 'tourist_value'] = np.nan
+    # A table without the component columns holds ground travel only, so it is rebuilt.
+    if already_done and 'components_missing' in hb.df_read(service_results['gep_by_country_base_year']).columns:
+        return
+    attrs = utilities.collapse_countries_to_r250(p.df_countries)
     missing_overnights = pd.read_csv(p.recreation_missing_overnights_path)['iso3_r250_id']
-    df.loc[df['iso3_r250_id'].isin(missing_overnights),
-           ['tourist_visits', 'tourist_value']] = np.nan
+    df = rf.country_ground_travel(
+        attrs['iso3_r250_id'], pd.read_csv(p.daily_recreation_site_table_path), pd.read_csv(p.tourist_recreation_site_table_path),
+        pd.read_csv(p.daily_recreation_missing_cost_path), pd.read_csv(p.tourist_recreation_missing_cost_path),
+        missing_overnights)
 
-    accommodation = pd.read_csv(p.accommodation_table_path)[
-        ['iso3_r250_id', 'accommodation_value', 'price_coverage_share']]
+    accommodation = pd.read_csv(p.accommodation_table_path).rename(
+        columns={'accommodation_value': 'accommodation_spending'})[
+        ['iso3_r250_id', 'accommodation_spending', 'price_coverage_share']]
     df = df.merge(accommodation, on='iso3_r250_id', how='left')
-    df.loc[df['iso3_r250_id'].isin(missing_overnights),
-           ['accommodation_value', 'price_coverage_share']] = np.nan
+    # Stays with no price anywhere sum to zero in the table and are unknown, not free.
+    df.loc[df['iso3_r250_id'].isin(missing_overnights) | (df['price_coverage_share'] == 0),
+           ['accommodation_spending', 'price_coverage_share']] = np.nan
 
     air_travel = pd.read_csv(p.air_travel_table_path)[
-        ['iso3_r250_id', 'total_arrivals', 'air_travel_value', 'arrivals_coverage_share']]
+        ['iso3_r250_id', 'air_travel_spending', 'air_share', 'air_share_basis', 'arrivals_coverage_share']]
     df = df.merge(air_travel, on='iso3_r250_id', how='left')
-    no_arrivals = df['total_arrivals'].isna() | (df['total_arrivals'] == 0)
-    df.loc[no_arrivals, ['air_travel_value', 'arrivals_coverage_share']] = np.nan
-    df = df.drop(columns='total_arrivals')
-
-    # The source's combined total is ground travel only (resident + tourist); accommodation
-    # and air travel stay separate additive columns. Plain addition, so a missing ground
-    # channel propagates to a missing total.
-    df['recreation_gep'] = df['daily_value'] + df['tourist_value']
+    personal = pd.read_csv(p.recreation_personal_share_path).rename(
+        columns={'share': 'personal_share', 'share_basis': 'personal_share_basis'})
+    df = df.merge(personal, on='iso3_r250_id', how='left')
+    df = rf.attribute_to_nature(df, float(p.recreation_nature_share))
     df['year'] = int(p.gep_base_year)
 
     attr_cols = ['iso3_r250_id', 'iso3_r250_label', 'iso3_r250_name',
                  'continent', 'region_un', 'region_wb', 'income_grp', 'subregion']
-    attrs = utilities.collapse_countries_to_r250(p.df_countries)[attr_cols]
     keep_cols = attr_cols + ['year', 'daily_visits', 'daily_value', 'tourist_visits',
                              'tourist_value', 'accommodation_value', 'price_coverage_share',
-                             'air_travel_value', 'arrivals_coverage_share', 'recreation_gep']
-    df_gep = attrs.merge(df, how='left', on='iso3_r250_id')[keep_cols]
+                             'air_travel_value', 'arrivals_coverage_share', 'recreation_gep',
+                             'components_estimated', 'components_missing', 'accommodation_spending',
+                             'air_travel_spending', 'personal_share', 'personal_share_basis', 'air_share',
+                             'air_share_basis']
+    df_gep = rf.sum_available_components(attrs[attr_cols].merge(df, how='left', on='iso3_r250_id'))[keep_cols]
     hb.df_write(df_gep, service_results['gep_by_country_base_year'])
 
     map_df = (p.df_countries[['ee_r264_id', 'iso3_r250_id']]
-              .merge(df[['iso3_r250_id', 'recreation_gep']], how='left', on='iso3_r250_id'))
+              .merge(df_gep[['iso3_r250_id', 'recreation_gep']], how='left', on='iso3_r250_id'))
     gdf = hb.df_merge(p.gdf_countries_simplified, map_df,
                       how='outer', left_on='ee_r264_id', right_on='ee_r264_id')
     gdf.to_file(service_results['gep_by_country_base_year'].replace('.csv', '.gpkg'),
                 driver='GPKG')
 
     total = df_gep['recreation_gep'].sum()
-    hb.log('Total recreation GEP for base year %s: %s over %d countries (ground travel '
-           'daily %s + tourist %s; beside the total: accommodation %s, air travel %s)'
+    hb.log('Total recreation GEP for base year %s: %s over %d countries, %d of them with all four components '
+           '(ground travel from home %s, from lodging %s, accommodation %s, air travel %s)'
            % (p.gep_base_year, f'{total:,.2f}',
-              int(df_gep['recreation_gep'].notna().sum()),
+              int(df_gep['recreation_gep'].notna().sum()), int((df_gep['components_estimated'] == 4).sum()),
               f"{df_gep['daily_value'].sum():,.0f}", f"{df_gep['tourist_value'].sum():,.0f}",
               f"{df_gep['accommodation_value'].sum():,.0f}",
               f"{df_gep['air_travel_value'].sum():,.0f}"))

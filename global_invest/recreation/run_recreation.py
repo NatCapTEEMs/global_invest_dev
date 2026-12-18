@@ -9,7 +9,7 @@ consortium drive's Recreation/data/ tree -- 0_inputs/* to the module root,
 0_processed_raster_inputs/<sub>/* to <sub>/*):
   - lulc/: the six SEALS7 2010 1 km class-share rasters
   - pa/: WDPA accessible-area share       - distance_to_roads/: distance-to-road raster
-  - grip4_road_length/: the 1 km reference grid   - worldpop/: 2010 population, aligned
+  - grip4_road_length/: the 1 km reference grid   - worldpop/: 2020 population, aligned
   - module root: fuel-cost CSV, UNWTO all-data workbook (xlsx -> needs openpyxl), hotels
     gpkg, demand-parameter table, region crosswalk, the staged airfare matrix
   - booking/: the hotel-price surface

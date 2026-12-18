@@ -166,16 +166,25 @@ recreation,recreation_lulc_share_path_template,global_invest/recreation/lulc/lul
 recreation,recreation_pa_share_path,global_invest/recreation/pa/wdpa_accessible_1km_share.tif
 recreation,recreation_road_distance_path,global_invest/recreation/distance_to_roads/distance_to_road_1km_corrected.tif
 recreation,recreation_road_length_path,global_invest/recreation/grip4_road_length/grip4_road_length_1km.tif
-recreation,recreation_population_path,global_invest/recreation/worldpop/ppp_2010_1km_aligned.tif
+recreation,recreation_population_path,global_invest/recreation/worldpop/ppp_2020_1km_aligned.tif
+recreation,recreation_population_source,"WorldPop 2020, as the write-up cites, on the author's 0.01 degree grid"
+recreation,recreation_population_count_scale,1.44
+recreation,recreation_population_count_scale_source,"the author's repair, (0.01 / (30/3600)) squared: the aligned map took the 30 arc-second counts to larger pixels without rescaling them. It restores the world total and does not guarantee the exact count at coasts. It applies to residents only"
 recreation,recreation_fuel_cost_path,global_invest/recreation/feul_cost_per_km_2019_2datasources_iso3.csv
 recreation,recreation_unwto_path,global_invest/recreation/unwto-all-data-download_2022.xlsx
 recreation,recreation_hotels_path,global_invest/recreation/Export_GEO-data_4-University-of-Minnesota.gpkg
-recreation,recreation_demand_params_path,global_invest/recreation/recreation_demand_params_calibrated.csv
-recreation,recreation_demand_params_source,"the author's documented calibration (recreation_methods.qmd): ONE worldwide group, a=102.50 annual visits per capita and b=0.167 per km, the unweighted mean of the England PaNS, Tel Aviv and Beijing surveys; built here onto the 250-country list because the drive's archetype CSV (2026-09-05) predates the doc, which calls earlier values placeholders"
+recreation,recreation_demand_params_path,global_invest/recreation/recreation_demand_params_global.csv
+recreation,recreation_demand_params_source,"the author's table of 6 September 2026: ONE worldwide group, a=102.4981 annual visits per capita and b=0.16704 per km, the unweighted mean of the England PaNS, Tel Aviv and Beijing surveys. The documentation rounds them to 102.5 and 0.167"
 recreation,recreation_hotel_price_path,global_invest/recreation/booking/hotel_price_per_occupancy_mean_0p5deg_filled.tif
 recreation,recreation_hotel_price_source,"the author's hybrid hotel-price surface (observed, kriged, nearest-within-500km, country-mean precedence; see booking/README_Interpolation.md); NaN means no price estimate, never free"
 recreation,recreation_airfare_matrix_path,global_invest/recreation/airfare_2019_regions.csv
-recreation,recreation_airfare_matrix_source,"the author's region-to-region round-trip fares (flightlist.io scrape over 18 hub airports, 3 per UNWTO region) deflated to 2019 by the jet-fuel PPI ratio; staged so the module makes no network request"
+recreation,recreation_airfare_matrix_source,"the author's region-to-region round-trip fares, surveyed in September 2026 (flightlist.io, 18 hub airports, 3 per UNWTO region). The module reads the surveyed fares (average_fare_usd_current) and not the file's 2019 column, which uses a jet-fuel index; staged so the module makes no network request"
+recreation,recreation_airfare_2019_factor,0.8400145488076097
+recreation,recreation_airfare_2019_factor_source,"the write-up, section 2.2: September 2026 fares to 2019 by the U.S. CPI-U Airline Fares index (CUUR0000SETG01): the mean of 2019, 265.400917, over September 2026, 315.948, as the author's code calculates it. The write-up rounds it to 0.840"
+recreation,recreation_nature_share,0.183
+recreation,recreation_nature_share_source,"the write-up, section 2.3: the EU-27 share of personal travelers who name the natural environment as the main reason for choosing their destination (Flash Eurobarometer 499). It applies to accommodation and air travel after the personal-travel share. Ground travel carries no share"
+recreation,recreation_max_year_distance,5
+recreation,recreation_max_year_distance_source,"the write-up, section 2.1: overnight stays take the reported year closest to 2019, within five years. The author's code applies the same limit to arrivals by region. On the air and personal shares it gives its 173 and 168 measured countries"
 recreation,recreation_region_crosswalk_path,global_invest/recreation/unwto_region_crosswalk.csv
 recreation,recreation_max_distance_km,50.0
 recreation,recreation_max_distance_km_source,"the farthest reasonable day-trip distance, one cutoff for every parameter group; the decay rate shapes the split over bands, never where demand stops"
