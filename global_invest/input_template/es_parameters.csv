@@ -480,6 +480,9 @@ pollination,pollination_fao_end_year,2024
 pollination,pollination_yield_method,"target"
 pollination,pollination_yield_early_years,"[1998, 1999, 2000, 2001, 2002]"
 pollination,pollination_yield_late_years,"[2019]"
+pollination,gep_cropland_rental_rate_path,global_invest/crop_provision/cwon/land_ef_regional_cropland_rental_rates_new.csv
+pollination,gep_cropland_rental_rate_sha256,9a3e76187fe56ef25dc7d11e1777ebdd34a6d9989b1f9a00dabccd7f8f5f5568
+pollination,gep_cropland_rental_rate_source,"the cropland rental rates CWoN 2024 applies (FR_WLD_2024_195), the table crop provision reads, with README_provenance.md beside it. The country's rate at the base year, and a country the table does not list stays missing. Named gep_ because the shock tasks sign every pollination_ setting and do not read this one"
 erosion,erosion_gdp_csv_source_url,https://api.worldbank.org/v2/country/all/indicator/NY.GDP.MKTP.CD?format=json&per_page=20000
 erosion,erosion_reference_country_gep_path,global_invest/erosion/reference/integrated_country_gep_v2_0_0_lup_618f67e.csv
 renewable_energy_provision,gep_quantity_input_source_url,https://pxweb.irena.org/pxweb/en/IRENASTAT (Power Capacity and Generation)

@@ -315,6 +315,76 @@ def collapse_regions_to_countries(df_regions):
         df_regions, utilities.GEP_COUNTRY_ATTR_COLS, 'pollination_gep')
     return df_countries[utilities.GEP_COUNTRY_ATTR_COLS + ['year', 'pollination_gep']]
 
+def cropland_rental_rates(df_rates, year):
+    """CWoN's cropland rental rate per country at one year, as the table holds it.
+
+    Args:
+        df_rates (pd.DataFrame): CWoN's annual table, one row per `wb_code` and one `yr<year>` column per year.
+        year (int): the year whose rate applies.
+
+    Returns:
+        pd.Series: the rate, indexed by ISO3 code. A country the table does not list is absent.
+
+    Raises:
+        ValueError: if the year has no column, a country is listed twice, or a rate is blank or outside 0 to 1.
+    """
+    column = 'yr%d' % year
+    if column not in df_rates.columns:
+        raise ValueError('the annual rental-rate table has no %s column, and its rates are not extrapolated' % column)
+    if df_rates['wb_code'].duplicated().any():
+        raise ValueError('the annual rental-rate table lists %s more than once'
+                         % sorted(set(df_rates.loc[df_rates['wb_code'].duplicated(), 'wb_code'])))
+    rates = df_rates.set_index('wb_code')[column].astype(float)
+    if not rates.between(0.0, 1.0).all():
+        raise ValueError('rental rates blank or outside 0 to 1: %s' % rates[~rates.between(0.0, 1.0)].to_dict())
+    return rates
+
+def rent_by_country(df_gross, rates):
+    """Nature's share of each country's supported crop value: the value times the rental rate, once.
+
+    Args:
+        df_gross (pd.DataFrame): collapse_regions_to_countries output, whose pollination_gep is gross.
+        rates (pd.Series): cropland_rental_rates output.
+
+    Returns:
+        pd.DataFrame: the same rows with pollination_gep as the rent, and the gross value and the rate beside it as
+        pollination_gross_value and pollination_rental_rate. A country without a rate keeps its gross value and has
+        no rent, whatever the gross value is, zero included.
+    """
+    if 'pollination_gross_value' in df_gross.columns:
+        raise ValueError('the table already carries a gross value, so its pollination_gep is a rent already')
+    df = df_gross.rename(columns={'pollination_gep': 'pollination_gross_value'})
+    rate = df['iso3_r250_label'].map(rates).astype(float)
+    df['pollination_gep'] = df['pollination_gross_value'] * rate
+    df['pollination_rental_rate'] = rate
+    return df[[c for c in df_gross.columns if c != 'pollination_gep']
+              + ['pollination_gep', 'pollination_gross_value', 'pollination_rental_rate']]
+
+def rent_per_cell(value_array, region_id_array, rate_by_region_id, value_nodata=None):
+    """The supported crop value in each cell times the rental rate of the country the cell belongs to.
+
+    The region ids are the ones the country table was summed on, so the cells of a country add up to its row.
+
+    Args:
+        value_array (np.ndarray): gross value per cell.
+        region_id_array (np.ndarray): the r264 region that owns each cell, 0 or negative for none.
+        rate_by_region_id (pd.Series): the rate of each region's country, indexed by r264 id.
+        value_nodata: the value raster's nodata.
+
+    Returns:
+        np.ndarray: rent per cell, NaN where the cell has no value, no country, or a country without a rate.
+    """
+    if value_array.shape != region_id_array.shape:
+        raise ValueError('the value and the region ids are on different grids: %s and %s'
+                         % (value_array.shape, region_id_array.shape))
+    lookup = np.full(max(int(region_id_array.max()), int(rate_by_region_id.index.max()), 0) + 1, np.nan)
+    lookup[rate_by_region_id.index.to_numpy(dtype='int64')] = rate_by_region_id.to_numpy(dtype='float64')
+    lookup[0] = np.nan
+    value = value_array.astype('float64', copy=True)
+    if value_nodata is not None:
+        value[value_array == value_nodata] = np.nan
+    return value * lookup[np.clip(region_id_array, 0, None)]
+
 
 
 # =============================================================================

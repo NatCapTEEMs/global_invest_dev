@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import hazelbean as hb
 from global_invest import utilities
+from global_invest.crop_provision import crop_provision_tasks
 from global_invest.shared_processing import crop_prices_functions, crop_prices_tasks
 # median_prices_ref_path is used below. The rest are the price path's public names, importable from here as well.
 from global_invest.shared_processing.crop_prices_tasks import (FAO_MEDIAN_PRICES_REF_PATH, fao_median_prices, fao_price_settings, median_prices_ref_path,
@@ -1171,9 +1172,21 @@ def pollination_shock_static(p):
 # consumers of the same sufficiency and value science (ported from the author's
 # crop_benefits package); neither depends on the other. The value raster the
 # country table sums is USD per cell with crop prices and pollination dependence
-# already embedded by the value-raster task, so lambda = 1 and no price join
-# happens here: quantity IS value.
+# already embedded by the value-raster task, so no price join happens here. The
+# one factor left is the country's cropland rental rate, which turns the gross
+# value into a rent in gep_calculation and in pollination_rent_per_cell.
 # =============================================================================
+
+def reported_value_raster(p):
+    """The gross value raster the account reports, as `pollination_reported_variant` names it."""
+    variant = str(p.pollination_reported_variant)
+    if variant == 'habitat_sufficiency':
+        return p.pollination_sufficiency_weighted_raster_path
+    if variant == 'unweighted':
+        return p.pollination_value_raster_rebuilt_path
+    raise NameError("pollination_reported_variant must be 'habitat_sufficiency' or "
+                    "'unweighted', not %r." % variant)
+
 
 def pollination_value_by_region(p):
     """GEP quantity stage: per-region sum of the REPORTED pollination value raster (USD per cell)
@@ -1189,13 +1202,7 @@ def pollination_value_by_region(p):
     if not p.run_this:
         return
     variant = str(p.pollination_reported_variant)
-    if variant == 'habitat_sufficiency':
-        reported_raster = p.pollination_sufficiency_weighted_raster_path
-    elif variant == 'unweighted':
-        reported_raster = p.pollination_value_raster_rebuilt_path
-    else:
-        raise NameError("pollination_reported_variant must be 'habitat_sufficiency' or "
-                        "'unweighted', not %r." % variant)
+    reported_raster = reported_value_raster(p)
     hb.log('pollination country table carries the %s variant (%s).'
            % (variant, os.path.basename(str(reported_raster))))
     utilities.summarize_raster_by_region(
@@ -1313,19 +1320,40 @@ def pollination_sufficiency_weighted(p):
 
 
 def gep_calculation(p):
-    """GEP valuation for pollination: r264 region values -> ONE row per country (r250)."""
+    """GEP valuation for pollination: r264 region values -> ONE row per country (r250), at the cropland rental rate.
+
+    The published value is the rent. The gross value and the rate stay beside it in the country table."""
     publish_inputs(p)
     service_results, already_done = utilities.begin_gep_calculation(p, 'pollination')
-    if already_done:
+    if not p.run_this:
+        return p
+
+    # Tables made before the rental rate carry no signature, so they are rebuilt rather than republished.
+    rates_path = str(p.get_path(p.gep_cropland_rental_rate_path))
+    gpkg_path = service_results['gep_by_country_base_year'].replace('.csv', '.gpkg')
+    signature_path = os.path.join(p.cur_dir, 'run_signature.json')
+    signature = utilities._signature(
+        {'gep_base_year': int(p.gep_base_year), 'gep_cropland_rental_rate_sha256': p.gep_cropland_rental_rate_sha256},
+        {name: utilities.file_fingerprint(path) for name, path in (
+            ('pollination_value_by_region_path', p.pollination_value_by_region_path),
+            ('gep_cropland_rental_rate_path', rates_path),
+            ('df_countries_csv_path', getattr(p, 'df_countries_csv_path', '')),
+            ('gdf_countries_simplified', p.gdf_countries_simplified))},
+        light_inputs=[__file__, pf.__file__, crop_provision_tasks.__file__, utilities.__file__])
+    reason = utilities.outputs_reuse_reason(
+        [service_results['gep_by_country_base_year'], gpkg_path], signature, signature_path)
+    if already_done and reason is None:
         return
+    hb.log('  calculating pollination: %s' % reason)
 
     # 1. Per-region (r264) USD value -> one row per COUNTRY (r250), written as the per-country CSV
     #    that is the source of truth for every sum. Summing the r264-expanded table instead would
     #    double-count split countries (see utilities docstring).
-    if not p.run_this:
-        return p
     df_q264 = hb.df_read(p.pollination_value_by_region_path)
-    df_gep = pf.collapse_regions_to_countries(df_q264)
+    rates = pf.cropland_rental_rates(
+        crop_provision_tasks.read_annual_rental_rates(rates_path, p.gep_cropland_rental_rate_sha256),
+        int(p.gep_base_year))
+    df_gep = pf.rent_by_country(pf.collapse_regions_to_countries(df_q264), rates)
     utilities.write_gep_by_country(p, df_gep, service_results['gep_by_country_base_year'])
 
     # 2. Map only: r264-expanded, each sub-region carries its country's value, never summed
@@ -1333,12 +1361,83 @@ def gep_calculation(p):
     df_regions = utilities.expand_country_values_to_regions(df_q264, df_gep, 'pollination_gep')
     gdf = hb.df_merge(p.gdf_countries_simplified, df_regions, how='outer',
                       left_on='ee_r264_id', right_on='ee_r264_id')
-    gdf.to_file(service_results['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
+    gdf.to_file(gpkg_path, driver='GPKG')
 
     # 3. National total = sum over the one-row-per-country table.
     value_gep_base_year = df_gep['pollination_gep'].sum()
+    without_rate = df_gep[df_gep['pollination_rental_rate'].isna()]
     hb.log(f"Total pollination GEP for base year {p.gep_base_year}: {value_gep_base_year}")
+    hb.log('  before the rental rate %.2f, of which %.2f in %d countries with no rate: %s'
+           % (df_gep['pollination_gross_value'].sum(), without_rate['pollination_gross_value'].sum(),
+              len(without_rate), sorted(without_rate['iso3_r250_label'])))
+    utilities.write_outputs_signature(signature, signature_path)
     return value_gep_base_year
+
+
+def pollination_rent_per_cell(p):
+    """The map of the published country table: the reported value raster at each country's cropland rental rate.
+
+    The rate comes from the country table and the country of each cell from the region ids the table was summed on,
+    so the cells of a country add up to its row. The map for country accounting is therefore this native-grid raster
+    read with those ids, and the two are written side by side. A cell outside every country, or in a country without
+    a rate, has no rent and is missing.
+
+    What reaches the output directory is a display copy on the 300 arcsecond pyramid. It keeps the world total but
+    not the country totals, because a coarse cell at a border or coast has several owners. The native pair stays out
+    of the output directory because every raster there becomes a POG, and that format stores a missing cell of a
+    summable quantity as zero. The gross map, pollination_value_per_cell_300sec.tif, is before habitat weighting and
+    before the rate."""
+    publish_inputs(p)
+    p.pollination_rent_per_cell_path = os.path.join(
+        p.cur_dir, 'pollination_rent_per_cell_%dusd.tif' % int(p.gep_base_year))
+    p.pollination_rent_region_ids_path = os.path.join(p.cur_dir, 'pollination_rent_region_ids.tif')
+    p.pollination_rent_display_path = utilities.register_result(
+        p, 'pollination', 'pollination_rent_per_cell_300sec_display_only.tif',
+        os.path.join(p.cur_dir, 'pollination_rent_per_cell_300sec_display_only.tif'))
+    if not p.run_this:
+        return p
+
+    value_path = str(reported_value_raster(p))
+    region_ids_path = os.path.splitext(p.pollination_value_by_region_path)[0] + '_zone_ids.tif'
+    country_path = p.results['pollination']['gep_by_country_base_year']
+    outputs = [p.pollination_rent_per_cell_path, p.pollination_rent_region_ids_path, p.pollination_rent_display_path]
+    signature_path = os.path.join(p.cur_dir, 'run_signature.json')
+    signature = utilities._signature(
+        {}, {os.path.basename(path): utilities.file_fingerprint(path)
+             for path in (value_path, region_ids_path, p.pollination_value_by_region_path, country_path)},
+        light_inputs=[__file__, pf.__file__, utilities.__file__])
+    reason = utilities.outputs_reuse_reason(outputs, signature, signature_path)
+    if reason is None:
+        return p
+    hb.log('  mapping pollination rent: %s' % reason)
+
+    df_countries = hb.df_read(country_path).set_index('iso3_r250_label')
+    df_regions = hb.df_read(p.pollination_value_by_region_path)
+    region_ids = df_regions['ee_r264_id'].astype('int64')
+    rates = pd.Series(df_regions['iso3_r250_label'].map(df_countries['pollination_rental_rate']).to_numpy(),
+                      index=region_ids)
+    with rasterio.open(value_path) as value_source, rasterio.open(region_ids_path) as id_source:
+        _require_same_grid(value_source, id_source)
+        id_array = id_source.read(1)
+        rent = pf.rent_per_cell(value_source.read(1), id_array, rates, value_source.nodata)
+        profile = value_source.profile | {'dtype': 'float32', 'compress': 'lzw', 'nodata': NODATA_OUT}
+    rent = rent.astype('float32')
+
+    # The map has to carry the table's own numbers, country by country, or it is a map of something else.
+    valid = np.isfinite(rent)
+    by_region = np.bincount(id_array[valid], weights=rent[valid].astype('float64'), minlength=int(region_ids.max()) + 1)
+    by_country = pd.Series(by_region[region_ids]).groupby(df_regions['iso3_r250_label']).sum()
+    table = df_countries['pollination_gep'].dropna()
+    apart = (by_country.reindex(table.index).fillna(0.0) - table).abs() > 1e-6 * table.abs() + 1e-6
+    if apart.any() or abs(by_country.sum() - table.sum()) > 1e-6 * table.sum() + 1e-6:
+        raise ValueError('the rent map and the country table disagree in %s' % sorted(table.index[apart]))
+
+    with rasterio.open(p.pollination_rent_per_cell_path, 'w', **profile) as dst:
+        dst.write(np.where(valid, rent, NODATA_OUT).astype('float32'), 1)
+    hb.path_copy(region_ids_path, p.pollination_rent_region_ids_path)
+    utilities.warp_raster_to_pyramid_sum(p.pollination_rent_per_cell_path, p.pollination_rent_display_path, 300)
+    utilities.write_outputs_signature(signature, signature_path)
+    return p
 
 
 def gep_load_results(p):

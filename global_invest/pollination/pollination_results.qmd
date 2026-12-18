@@ -13,25 +13,31 @@ execute:
 ```{python}
 #| output: false
 
-### SETUP CODE: Runs the whole model if it doesn't exist, else loads the results.
+### SETUP CODE: Loads the finished results of the project, and runs the model only if there are none.
 
 import os
 import pandas as pd
 import hazelbean as hb
 
-from global_invest.pollination import pollination_initialize
+from global_invest.pollination import pollination_initialize, pollination_tasks
 
 if __name__ == '__main__':
 
     p = hb.ProjectFlow()
     p.project_name = 'gep_pollination'
     # The rendering task passes the project it is reporting on; the home path is the
-    # fallback for someone opening this qmd directly.
+    # fallback for someone opening this qmd directly, and names the version run_pollination.py runs.
     p.project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
-        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', p.project_name))
+        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', p.project_name, 'versions', 'rental_rate_20261218'))
     p.set_project_dir(p.project_dir)
 
-    pollination_initialize.build_gep_service_calculation_task_tree(p)
+    country_table = os.path.join(p.intermediate_dir, 'gep_calculation', 'gep_by_country_base_year.csv')
+    if hb.path_exists(country_table):
+        if 'pollination_gross_value' not in pd.read_csv(country_table, nrows=0).columns:
+            raise ValueError('%s was made before the cropland rental rate, so this page does not describe it' % country_table)
+        p.gep_load_results_task = p.add_task(pollination_tasks.gep_load_results)
+    else:
+        pollination_initialize.build_gep_service_calculation_task_tree(p)
 
     p.results = {}
 
@@ -65,7 +71,9 @@ for k, v in p.results[service_label].items():
 
     if k == 'gep_by_country_base_year':
         total_pollination_value = df['pollination_gep'].sum()
-        p.gep_by_country_base_year_table = df[['iso3_r250_name', 'pollination_gep']]
+        total_gross_value = df['pollination_gross_value'].sum()
+        without_rate = df[df['pollination_gross_value'].notna() & df['pollination_rental_rate'].isna()]
+        p.gep_by_country_base_year_table = df[['iso3_r250_name', 'pollination_gep', 'pollination_gross_value']]
 
         if 'income_grp' in df.columns:
             p.gep_by_income_grp_base_year_table = df.groupby('income_grp', as_index=False)['pollination_gep'].sum()
@@ -113,7 +121,9 @@ for k, v in p.results[service_label].items():
         plt.close()
 ```
 
-The analysis finds that insect pollination generates a total gross ecosystem product of $`{python} f"{total_pollination_value:,.2f}"` in the base year (`{python} f"{int(p.gep_base_year)}"`). The value raster carries crop prices and per-crop pollination dependence already, so the per-country value is a direct spatial sum. Below we present the results in various aggregations, ending with the GEP by country in the base year.
+The analysis finds that insect pollination generates a total gross ecosystem product of $`{python} f"{total_pollination_value:,.2f}"` in the base year (`{python} f"{int(p.gep_base_year)}"`). This is nature's share of the crop value that depends on pollinators and that nearby natural habitat can support. That value is $`{python} f"{total_gross_value:,.2f}"` before each country's cropland rental rate is applied. `{python} f"{len(without_rate)}"` countries have no rental rate and no result: `{python} ', '.join(without_rate['iso3_r250_name'])`. Their value before the rate, $`{python} f"{without_rate['pollination_gross_value'].sum():,.2f}"`, is in the gross total and not in the result. The result is part of the crop value that crop provision reports as land rent, so the two are not added together. Below we present the results in various aggregations, ending with the GEP by country in the base year.
+
+The map that adds up to these country values is `pollination_rent_per_cell_2019usd.tif`, read with `pollination_rent_region_ids.tif`, both in the `pollination_rent_per_cell` task folder. The 300 arc-second map in the output folder is for display only. Country totals taken from it do not match this table.
 
 ## GEP by Country in Base Year, mapped
 
@@ -139,6 +149,9 @@ display(p.gep_by_subregion_base_year_table)
 ```
 
 ## GEP by Country in Base Year
+
+The last column is the value before the rental rate.
+
 ```{python}
 display(p.gep_by_country_base_year_table)
 ```

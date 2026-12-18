@@ -29,8 +29,13 @@ def run_project(p):
 
 if __name__ == '__main__':
 
-    # Create ProjectFlow object
-    p = hb.ProjectFlow(project_name='gep_pollination', run_mode='check')
+    # Create ProjectFlow object. This folder is the account's version: the November 2026 price filters and the
+    # cropland rental rate. projects/gep_pollination itself holds the October 2026 gross results that other work
+    # cites, so it is neither read nor written. Where this folder is empty, the whole account is built in it.
+    p = hb.ProjectFlow(project_name='gep_pollination/versions/rental_rate_20261218', run_mode='check')
+
+    # Once the gross value rasters are in the folder, a run starts from them instead of rebuilding them.
+    p.tasks_to_skip = pollination_initialize.tasks_before_finished_gross_value(p)
 
     # Run the project
     run_project(p)

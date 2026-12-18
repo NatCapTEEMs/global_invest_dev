@@ -229,6 +229,18 @@ def _write_tif(path, array):
     band.WriteArray(array); band.FlushCache(); ds = None
 
 
+def _read_tif(path):
+    import rasterio
+    with rasterio.open(path) as source:
+        return source.read(1), source.nodata
+
+
+def _write_rates(p, rows):
+    with open(p.gep_cropland_rental_rate_path, 'w') as f:
+        f.write('wb_code,yr%d\n%s' % (p.gep_base_year, rows))
+    p.gep_cropland_rental_rate_sha256 = utilities.sha256_file(p.gep_cropland_rental_rate_path)
+
+
 def test_pollination_gep_sums_split_country_once(tmp_path):
     import geopandas as gpd
     from shapely.geometry import box
@@ -274,21 +286,119 @@ def test_pollination_gep_sums_split_country_once(tmp_path):
                         gep_quantity_input_path=str(tmp_path / 'poll_value.tif'),
                         gep_regions_input_path=str(tmp_path / 'regions.gpkg'),
                         gep_regions_id_col='ee_r264_id',
+                        gep_cropland_rental_rate_path=str(tmp_path / 'rates.csv'),
                         gdf_countries_simplified=str(tmp_path / 'regions.gpkg'))
+    _write_rates(p, 'CHN,0.25\nNLD,0.5\n')
+    p.get_path = lambda *a, **k: a[0] if os.path.isabs(str(a[0])) else '/resolved/' + '/'.join(a)
 
     pt.pollination_value_by_region(p)
     total = pt.gep_calculation(p)
 
-    assert total == 68.0                              # split country counted once, not 128
+    assert total == 60.0 * 0.25 + 8.0 * 0.5           # split country counted once, each rate applied once
     out = pd.read_csv(tmp_path / 'gep_by_country_base_year.csv').set_index('iso3_r250_label')
     assert len(out) == 2                              # one row per iso3 country
-    assert out.loc['CHN', 'pollination_gep'] == 60.0
-    assert out.loc['NLD', 'pollination_gep'] == 8.0
+    assert out['pollination_gross_value'].to_dict() == {'CHN': 60.0, 'NLD': 8.0}
+    assert out['pollination_gep'].to_dict() == {'CHN': 15.0, 'NLD': 4.0}
 
     # Map contract: r264-expanded rows each carry the COUNTRY value, never summed.
     m = gpd.read_file(tmp_path / 'gep_by_country_base_year.gpkg')
     chn_rows = m[m['ee_r264_id'].isin([1, 2])]
-    assert (chn_rows['pollination_gep'] == 60.0).all()
+    assert (chn_rows['pollination_gep'] == 15.0).all()
+
+    # Each task has its own directory, as in a run.
+    def calculate():
+        p.cur_dir = str(tmp_path)
+        return pt.gep_calculation(p)
+
+    def map_rent():
+        p.cur_dir = str(tmp_path / 'rent')
+        os.makedirs(p.cur_dir, exist_ok=True)
+        pt.pollination_rent_per_cell(p)
+
+    # The rent map adds up to the table country by country, and the column outside every region has no rent.
+    map_rent()
+    rent, nodata = _read_tif(p.pollination_rent_per_cell_path)
+    assert (rent[:, 3] == nodata).all()
+    assert rent[:, :2].sum() == 15.0 and rent[:, 2].sum() == 4.0
+    ids, _ = _read_tif(p.pollination_rent_region_ids_path)
+    assert [rent[ids == i].sum() for i in (1, 2, 3)] == [10.0, 5.0, 4.0]      # the pair alone gives the table
+    display, nodata = _read_tif(p.pollination_rent_display_path)
+    assert display[display != nodata].astype('float64').sum() == pytest.approx(total)
+    assert p.results['pollination']['pollination_rent_per_cell_300sec_display_only.tif'] == p.pollination_rent_display_path
+
+    # Nothing changed, so both are reused as they are, and the rate is not applied a second time.
+    before = {f: os.stat(f).st_mtime_ns for f in (p.results['pollination']['gep_by_country_base_year'],
+                                                  p.pollination_rent_per_cell_path)}
+    assert calculate() is None
+    map_rent()
+    assert {f: os.stat(f).st_mtime_ns for f in before} == before
+
+    # A country the rates do not list has its gross value and no rent, in the table and on the map.
+    _write_rates(p, 'CHN,0.25\n')
+    assert calculate() == 15.0
+    out = pd.read_csv(tmp_path / 'gep_by_country_base_year.csv').set_index('iso3_r250_label')
+    assert np.isnan(out.loc['NLD', 'pollination_gep']) and out.loc['NLD', 'pollination_gross_value'] == 8.0
+    map_rent()
+    rent, nodata = _read_tif(p.pollination_rent_per_cell_path)
+    assert (rent[:, 2] == nodata).all() and rent[rent != nodata].sum() == 15.0
+
+
+def test_a_run_starts_from_the_gross_value_only_when_all_of_it_is_there(tmp_path):
+    from global_invest.pollination import pollination_initialize as pi
+    p = hb.ProjectFlow(project_dir=str(tmp_path / 'account'))
+    assert pi.tasks_before_finished_gross_value(p) == []
+    files = {'pollination_value_raster_rebuilt': ('poll_value_per_cell_2019usd.tif', 'poll_value_summary_2019usd.csv',
+                                                  'pollination_value_per_cell_300sec.tif'),
+             'pollination_sufficiency_weighted': ('poll_value_per_cell_2019usd_x_sufficiency.tif',
+                                                  'pollination_totals_with_and_without_sufficiency.csv'),
+             'pollination_value_by_region': ('pollination_value_by_region.csv', 'pollination_value_by_region_zone_ids.tif')}
+    for task, names in files.items():
+        os.makedirs(os.path.join(p.intermediate_dir, task))
+        for name in names:
+            assert pi.tasks_before_finished_gross_value(p) == []
+            with open(os.path.join(p.intermediate_dir, task, name), 'w') as f:
+                f.write('x')
+    skipped = pi.tasks_before_finished_gross_value(p)
+    pi.build_gep_service_task_tree(p)
+    p.skip_tasks(skipped)
+    running = [task.name for task in p.task_tree.descendants if task.run]
+    assert running == ['gep_calculation', 'pollination_rent_per_cell', 'gep_result', 'gep_results_distribution']
+
+
+def test_rent_multiplies_once_and_a_missing_rate_is_not_a_zero():
+    gross = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB', 'CCC', 'DDD'], 'year': 2019,
+                          'pollination_gep': [100.0, 0.0, 100.0, 0.0]})
+    rent = pf.rent_by_country(gross, pd.Series({'AAA': 0.2, 'BBB': 0.3}))
+    assert rent['pollination_gep'].tolist()[:2] == [20.0, 0.0]
+    assert rent['pollination_gep'].isna().tolist() == [False, False, True, True]
+    assert rent['pollination_gross_value'].tolist() == [100.0, 0.0, 100.0, 0.0]
+    with pytest.raises(ValueError, match='already'):
+        pf.rent_by_country(rent, pd.Series({'AAA': 0.2}))
+
+
+def test_rent_per_cell_leaves_cells_without_a_country_a_rate_or_a_value_missing():
+    value = np.array([[10.0, 10.0, 10.0, -9999.0, 0.0]], dtype='float32')
+    regions = np.array([[1, 2, -9999, 1, 1]], dtype='int32')
+    out = pf.rent_per_cell(value, regions, pd.Series({1: 0.5, 2: np.nan}), -9999.0)
+    np.testing.assert_array_equal(out, [[5.0, np.nan, np.nan, np.nan, 0.0]])
+    with pytest.raises(ValueError, match='different grids'):
+        pf.rent_per_cell(value, regions[:, :2], pd.Series({1: 0.5}), -9999.0)
+
+
+def test_cropland_rental_rates_refuse_a_year_or_a_rate_the_table_does_not_hold():
+    table = pd.DataFrame({'wb_code': ['AAA', 'BBB'], 'yr2019': [0.2, 0.3]})
+    assert pf.cropland_rental_rates(table, 2019).to_dict() == {'AAA': 0.2, 'BBB': 0.3}
+    with pytest.raises(ValueError, match='yr2020'):
+        pf.cropland_rental_rates(table, 2020)
+    with pytest.raises(ValueError, match='outside 0 to 1'):
+        pf.cropland_rental_rates(table.assign(yr2019=[0.2, np.nan]), 2019)
+
+
+def test_the_rental_rate_settings_stay_out_of_the_shock_signature():
+    """The shock tasks sign every pollination_ setting, so a rate named that way makes them rebuild."""
+    rows = pd.read_csv(os.path.join(os.path.dirname(utilities.__file__), 'input_template', 'es_parameters.csv'))
+    names = rows.loc[(rows['service'] == 'pollination') & rows['parameter'].str.contains('rental_rate'), 'parameter']
+    assert len(names) == 3 and names.str.startswith('gep_').all()
 
 
 def test_the_module_imports_without_the_crop_benefits_package():
@@ -1251,7 +1361,7 @@ def test_price_tables_follow_the_adopted_hierarchy_with_no_temporal_step():
 
 def test_weighted_variant_is_bounded_by_the_unweighted_and_reconciles_to_the_country_table():
     """Habitat sufficiency is a 0..1 weight, so the weighted total can never exceed the
-    unweighted one. The published country table must be the weighted raster's own zonal sum:
+    unweighted one. The country table's gross value must be the weighted raster's own zonal sum:
     conservation is pinned at 99.5 percent (measured 99.86; the remainder is boundary pixels
     outside every region polygon), so a wrong-raster export or a zonal regression trips it."""
     checked = 0
@@ -1263,7 +1373,9 @@ def test_weighted_variant_is_bounded_by_the_unweighted_and_reconciles_to_the_cou
             continue
         totals = pd.read_csv(totals_path).set_index('sufficiency_applied')['total_usd']
         assert totals[True] <= totals[False], run
-        country_sum = pd.read_csv(country_path)['pollination_gep'].sum()
+        country = pd.read_csv(country_path)
+        # Tables made before the rental rate carry the gross value as pollination_gep.
+        country_sum = country.get('pollination_gross_value', country['pollination_gep']).sum()
         weighted_ratio = country_sum / totals[True]
         unweighted_ratio = country_sum / totals[False]
         # A run reconciles with exactly one of its own rasters; historical runs carried the

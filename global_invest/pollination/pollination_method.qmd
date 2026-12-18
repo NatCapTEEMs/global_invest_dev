@@ -59,7 +59,7 @@ for other services, read from a precomputed table.
 
 ## Coverage
 
-The published table is one row for each of the account's 250 countries, base year 2019, in constant 2019 USD. Of the 250, 193 carry a value, 3 are computed zeros, and 54 rows are missing, kept as missing rather than zero because an input carries no data for those countries. A zero means the computation returned zero. A missing row means the data to compute one is absent.
+The published table is one row for each of the account's 250 countries, base year 2019, in constant 2019 USD. Of the 250, 185 carry a value, 2 are computed zeros (the Cayman Islands and Qatar), and 63 rows are missing, kept as missing rather than zero because an input carries no data for those countries. For 54 of them there is no supported crop value. The other 9 have a value before the rental rate but no rate. A zero means the computation returned zero. A missing row means the data to compute one is absent.
 
 ## Inputs
 
@@ -101,15 +101,16 @@ than a scenario. That chain is ours, in `pollination_tasks.py` and the shared
    exchange rate is more than 1.1 times from 1 is removed outright. An observed USD price more than 20
    times above or below the crop-year global median, where at least 10 countries report, stays an observed
    anchor and stays in that median, and only the price the row uses goes missing. Either way the geographic
-   fallback applies. The saved rasters were priced before these two checks.
+   fallback applies.
 
 Checked against the author's own 2019 rasters on 2026-08-30: the FAO panel matches his row for row,
 and global production over 157 crops is 9,008.3 million tonnes on both sides.
 
 ## GEP value: habitat sufficiency and country totals
 
-The account reports the crop value that habitat currently supports: the value raster times
-pollination sufficiency (`pollination_reported_variant = habitat_sufficiency`).
+The account reports nature's share of the crop value that habitat currently supports: the value raster
+times pollination sufficiency (`pollination_reported_variant = habitat_sufficiency`) times the country's
+cropland rental rate. Production, price, dependence, sufficiency and the rental rate each enter once.
 
 1. **Sufficiency (300 m).** On the ESA CCI 2019 land-cover map, each farmland pixel gets the share
    of natural habitat within 2 km, divided by 0.3 and capped at 1, with the author's class lists.
@@ -125,9 +126,22 @@ pollination sufficiency (`pollination_reported_variant = habitat_sufficiency`).
 4. **Country totals.** The weighted raster is summed within the account's r264 country polygons,
    each cell going to the polygon that holds its centre, and the r264 rows are collapsed to the
    250 r250 countries.
+5. **Rental rate.** Each country's total is multiplied once by its 2019 cropland rental rate from the
+   World Bank's Changing Wealth of Nations 2024, the table crop provision reads. A country the table
+   does not list has no rent and is missing. No regional rate or other proxy stands in. The country
+   table keeps the value before the rate as `pollination_gross_value` and the rate as
+   `pollination_rental_rate`.
+6. **Map.** Each cell of the weighted raster is multiplied by the rate of the country that owns it in
+   step 4, so the cells of a country add up to its row in the table. A cell outside every country, or in
+   a country without a rate, is missing. The map for country accounting is
+   `pollination_rent_per_cell_2019usd.tif`, on the 180 arc-second grid, read with
+   `pollination_rent_region_ids.tif`, which says which region owns each cell. Both are in the
+   `pollination_rent_per_cell` task folder. `pollination_rent_per_cell_300sec_display_only.tif` in the
+   output folder is a coarser copy for viewing only. `pollination_value_per_cell_300sec.tif` is the
+   gross value before habitat weighting and before the rate, kept for comparison.
 
-For 2019 the value raster totals $392.59bn, the weighted raster $164.31bn and the country table
-$164.07bn.
+For 2019 the country table totals **$36.54bn**. Before the rental rate, the value raster totals $392.55bn, the
+weighted raster $164.29bn and the country totals $164.05bn. The rate averages 22.3% over the value it applies to.
 
 **Coverage and boundaries, disclosed:**
 
@@ -138,6 +152,14 @@ $164.07bn.
 - The country totals use the account's r264 boundaries. The author's own country sums use a
   World Bank boundary raster, so some countries differ, mostly through border and coastal cells.
   The correspondence assigns Northern Cyprus to Türkiye and counts Taiwan and Kosovo separately.
-- The value is gross crop value at stake, while crop provision is a land rent, so pollination
-  exceeds crop provision in 15 of the 172 countries that have both (Finland 2.98 times, Canada
-  1.76 times). The two are not additive and measure different things.
+- Nine countries have no rental rate: Åland, French Guiana, Guadeloupe, Kosovo, Martinique, Niue, Puerto
+  Rico, San Marino and Western Sahara. Their value before the rate is $66.4m, or 0.04% of the total, two
+  thirds of it in Kosovo. Western Sahara's is zero.
+- The 180 arc-second map with its region grid matches the table for every country. The 300 arc-second copy is
+  for display only. A coarse cell at a border or coast can straddle several owners, so country sums taken
+  from it differ from the table, by up to 15% among countries above $10 million, although the world total
+  is kept. It also stores missing cells as zero, as every map in the output folder does.
+- The rate is one number per country for all cropland. It does not vary by crop, so it does not reflect
+  that pollinated crops such as fruit and nuts can have a different land share from cereals.
+- Pollination is part of the crop value that crop provision turns into a land rent at the same rates.
+  The two are not additive.

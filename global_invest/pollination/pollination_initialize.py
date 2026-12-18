@@ -3,13 +3,18 @@
 GEP side: the valuation builds the pollination value raster here
 (pollination_value_raster_rebuilt: production times producer price times each crop's dependence
 on animal pollination, written as USD in the cell), weights it by habitat sufficiency and
-aggregates the reported variant to one row per country on r250. The author's raster carries USD
+aggregates the reported variant to one row per country on r250, at the country's cropland rental
+rate. The same rate, cell by cell, makes the map of that table. The author's raster carries USD
 per square kilometre; a zonal sum over that adds densities and yields $18.28bn where the
 area-weighted total is $476.29bn. Building the raster as USD in the cell is what makes the zonal
 sum the total.
 Shock side: consumers (ngfs_pnas, nff_global) call add_pollination_tasks(p) after their SEALS
 stitch task; it dispatches static vs dynamic on p.dynamic_es (mirrors add_terrestrial_carbon_tasks).
 """
+import os
+
+import hazelbean as hb
+
 from global_invest import utilities
 from global_invest.pollination import pollination_tasks
 from global_invest.shared_processing import crop_prices_tasks
@@ -60,7 +65,44 @@ def build_gep_service_calculation_task_tree(p):
     p.pollination_value_by_region_task = p.add_task(
         pollination_tasks.pollination_value_by_region, skip_existing=1)
     p.gep_calculation_task = p.add_task(pollination_tasks.gep_calculation)
+    # After the country table, because the map takes its rates from it.
+    p.pollination_rent_per_cell_task = p.add_task(pollination_tasks.pollination_rent_per_cell)
     return p
+
+
+def tasks_before_finished_gross_value(p):
+    """The tasks a run can skip because the gross value they lead to is already in the project, or none.
+
+    The yield and production rasters are large and nothing after the gross value reads them, so a project can hold
+    the finished gross value without them. All of it has to be there: the value raster with its summary and map, the
+    habitat-weighted raster with its totals, and the region sums with the region ids they were summed on.
+
+    Args:
+        p (ProjectFlow): the project, with its directory set.
+
+    Returns:
+        list: task names for p.skip_tasks. Empty when any file is missing, so the whole account is built.
+    """
+    pollination_tasks.publish_inputs(p)
+    year = int(p.gep_base_year)
+    finished = [os.path.join(p.intermediate_dir, *parts) for parts in (
+        ('pollination_value_raster_rebuilt', 'poll_value_per_cell_%dusd.tif' % year),
+        ('pollination_value_raster_rebuilt', 'poll_value_summary_%dusd.csv' % year),
+        ('pollination_value_raster_rebuilt', 'pollination_value_per_cell_300sec.tif'),
+        ('pollination_sufficiency_weighted', 'poll_value_per_cell_%dusd_x_sufficiency.tif' % year),
+        ('pollination_sufficiency_weighted', 'pollination_totals_with_and_without_sufficiency.csv'),
+        ('pollination_value_by_region', 'pollination_value_by_region.csv'),
+        ('pollination_value_by_region', 'pollination_value_by_region_zone_ids.tif'))]
+    missing = [path for path in finished if not hb.path_exists(path)]
+    if missing:
+        hb.log('Pollination: no finished gross value in %s (%d of %d files missing), so the whole account is built.'
+               % (p.project_dir, len(missing), len(finished)))
+        return []
+    hb.log('Pollination: starting from the finished gross value in %s.' % p.intermediate_dir)
+    return ['download_pollination_inputs', 'fao_median_prices', 'fao_yield_change', 'pollination_yield_rasters',
+            'pollination_production_rasters', 'pollination_source_value_raster', 'pollination_value_raster',
+            'pollination_value_raster_rebuilt', 'pollination_value_independence_check',
+            'pollination_sufficiency_weighted', 'pollination_value_by_region']
 
 
 def build_gep_service_results_task_tree(p):
