@@ -7,10 +7,15 @@ format:
 ---
 
 Non-timber forest products cover what forests yield other than wood. The account values them as
-the non-wood forest product (NWFP) value per hectare times each country's FAO total forest. The
+the non-wood forest product (NWFP) value per hectare times each country's FAO total forest: all
+forest, not only the part near a road or river. The rate is an average over all forest, so it
+multiplies the same hectares it was averaged over. Forest game, wild fish and other aquatic
+biomass, crops, fuelwood and savanna products are outside the service, as the write-up states. The
 base year is 2019 and the price convention recorded in `es_config.csv` is
 `value per hectare of total forest`. No share is taken out for human inputs (λ = 1), as the
-write-up states: the per-hectare value already embeds it.
+write-up states: the per-hectare value already embeds it. The rates are mixed
+valuation estimates, predominantly market-price based. No consistent deduction of production costs
+is established, so the value is not verified resource rent (see "What is open").
 
 ## Source
 
@@ -24,9 +29,9 @@ the published value an average "per hectare of forest, by country" (`tornqvist_i
 line 156). The account follows that construction.
 
 The write-up is `Non-Timber Forest Product Provision.docx` in the shared folder of current
-write-ups (version of 29 October 2026). The registered author code is `Observarun/geo-ntfp` at
-`928dc21`, a fork of `martaszk/geo_ntfp`. It multiplies the rate by accessible forest, which the
-account reports as a comparison table.
+write-ups (version of 17 November 2026). The registered author code is `Observarun/geo-ntfp` at
+`928dc21`, a fork of `martaszk/geo_ntfp`. Both multiply the rate by accessible forest. The account
+departs from them on this point and reports accessible forest as a comparison table.
 
 ## Quantity
 
@@ -114,7 +119,8 @@ value.
   screen, on the account grid, wherever a road or river reaches it or not. The comparison of the
   area source with the reach rests on this table.
 - `accessible_forest` and `accessible_forest_valuation` write `accessible_forest_ha_by_country.csv`
-  and `gep_by_country_accessible_forest.csv`, the earlier valuation, kept for comparison.
+  and `gep_by_country_accessible_forest.csv`, the write-up's area on the complete roads, kept for
+  comparison.
 
 The ESA and accessible forest tasks read global rasters on the account grid. Forest is ESA CCI 2019 land cover,
 classes 50 to 90 inclusive, kept where the 2015 to 2019 mean NDVI (MODIS MOD13Q1) is at least
@@ -153,14 +159,14 @@ hectares.
   GIB, QAT).
 - 18 are missing because the rate table has no row for them (ATA, BLM, BVT, CCK, ESH, HMD, IOT,
   KWT, MAF, MCO, MDV, MHL, MSR, NRU, PCN, TKL, TUV, VAT).
-- 9 carry a rate and no FAO area. FRA 2020 counts Åland under Finland and Hong Kong and Macao under
-  China (FRA 2020 main report, page 5). Serbia's series includes Kosovo, whose 461 thousand
-  hectares are part of the 2010 total in FRA 2010's Serbia report, the total FRA 2020 repeats. The
-  forest of ALA, HKG, MAC and XKX therefore enters the account in FIN, CHN and SRB, at those
-  countries' rates. TWN, CXR, ATF, SGS and UMI are outside FRA 2020. SGS and UMI have a zero rate
-  in the published table.
+- 9 carry a rate and no FAO area. FRA 2010's Serbia report (section 1.2.3) includes 461 thousand
+  hectares for Kosovo in Serbia's 2008 total of 2,713 thousand, and FRA 2020 repeats that total for Serbia in
+  2010, so Kosovo's forest enters the account in SRB at Serbia's rate. Whether FRA 2020 counts Åland
+  in Finland, and Hong Kong and Macao in China, is not confirmed from a held source. Their coverage
+  is unresolved, and they stay missing. TWN, CXR, ATF, SGS and UMI are outside FRA 2020. SGS and
+  UMI have a zero rate in the published table.
 
-Against the earlier valuation, 7 positive values become missing (TWN \$63.87M, XKX \$2.32M, ALA
+Against the accessible forest table, 7 positive values become missing (TWN \$63.87M, XKX \$2.32M, ALA
 \$1.34M, HKG \$1.31M, CXR \$0.39M, MAC and ATF), 3 become zero (FLK, GIB, QAT), 3 zeros become
 positive because FAO reports forest where no ESA forest is accessible (EGY, MLT, MRT), and SGS and
 UMI go from zero to missing.
@@ -185,7 +191,7 @@ published value to within \$0.40 in 143 of the 149 and differs in the six areas 
 | CWoN's published forest area | 30,281,055,011.16 (149) | 30,281,055,011.16 |
 | Divide-by-five on FAO forest | 30,334,482,601.73 (223) | 28,805,714,002.16 |
 | All mapped ESA forest | 28,698,224,200.33 (232) | 27,198,510,413.08 |
-| Accessible ESA forest, earlier valuation | 20,491,261,549.18 (232) | 19,435,175,714.64 |
+| Accessible ESA forest | 20,491,261,549.18 (232) | 19,435,175,714.64 |
 
 On the 149 countries, accessibility accounts for \$7.76bn of the \$10.77bn between the last row and
 the first, and the area source, ESA forest against FAO statistics, for \$3.01bn. ESA forest exceeds
@@ -197,8 +203,25 @@ FAO forest in 55 of the 149.
 - `ESA_FOREST_CLASS_MIN = 50` and `ESA_FOREST_CLASS_MAX = 90`, the inclusive forest class range.
 - `NDVI_MIN_THRESHOLD = 0.20`, the vegetation floor.
 
+## Against the authors' table
+
+The write-up's Table 1 reports \$14.076bn at the 0.2 NDVI floor, \$14,076,443,646.20 over 196
+countries in the authors' sheet. It values accessible forest, so it compares with the accessible
+forest table here, \$20,491,261,549.18. The two are \$6,414,817,902.99 apart. A numerical
+reconstruction of 2 November 2026 splits that, country by country, into \$6,638,707,801.43 from
+replacing the staged `globalroads.shp` with all of GRIP4, less \$223,889,899.01 from the grid and
+screens, and \$0.56 of rounding. The staged file holds 21,438,033 of GRIP4's 25,758,453 lines, with
+no highways, primary or secondary roads. The reconstruction does not prove which roads file the
+authors' run read. The account's own value is higher again because it counts all forest.
+
 ## What is open
 
+- The write-up still describes accessible forest, so its method text and tables need to follow the
+  account.
+- The write-up calls the rate mostly gross revenue and later calls the estimate resource rent. The
+  source report gives mixed valuation estimates, predominantly market-price based: 47 of the 65, by
+  number of estimates and not by value. Five use production or cost functions. No consistent
+  deduction of production costs is established, so the rate is not verified resource rent.
 - The divide-by-five. No reason for it is stated in CWoN's code, the source report, the package
   documents or the CWoN 2024 report. It stays a separate sensitivity until one is found.
 - Taiwan. FRA 2020 does not cover it, and the national inventory completed in 2015 reports 2.197

@@ -534,9 +534,34 @@ def valuation_table(p, area_path, area_column, value_column, value_per_ha):
     return df
 
 
+def displace_table_on_another_area(p, table_path, area_path, area_column):
+    """Move aside a cached valuation table that does not rest on the current area table.
+
+    The shared existence check reuses any table already on disk. A workspace that ran the
+    valuation on another area (accessible forest, the main value for part of 18 December 2026) or
+    on an older area table would otherwise keep it silently. The table is renamed, never deleted.
+    """
+    if not hb.path_exists(table_path) or not hb.path_exists(area_path):
+        return False
+    if nf.table_rests_on_area(hb.df_read(table_path), hb.df_read(area_path), area_column):
+        return False
+    displaced_path = hb.rsuri(table_path, 'displaced_other_basis')
+    os.rename(table_path, displaced_path)
+    hb.log('ntfp: %s does not rest on %s (%s). Moved to %s and recomputing.'
+           % (table_path, area_path, area_column, displaced_path))
+    return True
+
+
 def gep_calculation(p):
-    """GEP valuation for NTFP: FAO total forest times the NWFP value per hectare, unadjusted."""
+    """GEP valuation for NTFP: FAO total forest times the NWFP value per hectare, unadjusted.
+
+    The rate is an average over all of a country's forest, so it multiplies all of it.
+    `accessible_forest_valuation` keeps the value over accessible forest beside it.
+    """
     publish_inputs(p)
+    if p.run_this:
+        displace_table_on_another_area(p, os.path.join(p.cur_dir, 'gep_by_country_base_year.csv'),
+                                       p.ntfp_fao_forest_path, 'fao_forest_ha')
     service_results, already_done = utilities.begin_gep_calculation(p, 'ntfp')
     if already_done:
         return
@@ -636,11 +661,11 @@ def esa_forest_sensitivity(p):
 
 
 def accessible_forest_valuation(p):
-    """The earlier valuation, the rate times accessible forest, kept for comparison.
+    """The rate times accessible forest, kept for comparison.
 
-    The source module's own valuation. The source report averages the rate over all forest and
-    multiplies by FAO total forest, so the rate over accessible forest only discounts access a
-    second time if non-service forest enters that average as zero.
+    The source module's own valuation, and the write-up's of 17 November 2026. The source report
+    averages the rate over all forest and multiplies by FAO total forest, so the rate over accessible
+    forest only counts access a second time if non-service forest enters that average as zero.
     """
     publish_inputs(p)
     p.ntfp_accessible_forest_valuation_path = os.path.join(p.cur_dir, 'gep_by_country_accessible_forest.csv')

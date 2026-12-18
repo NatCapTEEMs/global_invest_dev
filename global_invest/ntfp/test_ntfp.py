@@ -153,6 +153,41 @@ def test_the_account_values_all_forest_and_the_earlier_valuation_only_the_reacha
     assert earlier['ntfp_gep_accessible_forest'].to_dict() == {'AAA': 7200.0, 'BBB': 2500.0}
 
 
+def test_a_cached_table_on_another_area_is_moved_aside_and_one_on_this_area_is_reused(tmp_path):
+    # A workspace that ran the accessible-forest valuation holds a gep_by_country_base_year.csv
+    # the shared existence check would reuse. It must be renamed, kept, and recomputed.
+    import glob
+    from global_invest.ntfp import ntfp_tasks
+    area = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB', 'CCC'], 'fao_forest_ha': [1000.0, 500.0, np.nan]})
+    area_path = str(tmp_path / 'fao_forest_ha_by_country.csv')
+    area.to_csv(area_path, index=False)
+    table_path = str(tmp_path / 'gep_by_country_base_year.csv')
+
+    accessible = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB', 'CCC'], 'accessible_forest_ha': [600.0, 250.0, 9.0],
+                                 'ntfp_gep': [7200.0, 2500.0, 90.0]})
+    accessible.to_csv(table_path, index=False)
+    assert ntfp_tasks.displace_table_on_another_area(None, table_path, area_path, 'fao_forest_ha')
+    assert not os.path.exists(table_path)
+    kept = glob.glob(str(tmp_path / 'gep_by_country_base_year_displaced_other_basis_*.csv'))
+    assert len(kept) == 1 and pd.read_csv(kept[0])['ntfp_gep'].tolist() == [7200.0, 2500.0, 90.0]
+
+    current = area.assign(ntfp_gep=[12000.0, 5000.0, np.nan])
+    current.to_csv(table_path, index=False)
+    assert not ntfp_tasks.displace_table_on_another_area(None, table_path, area_path, 'fao_forest_ha')
+    assert os.path.exists(table_path)
+
+    area.assign(fao_forest_ha=[1000.0, 501.0, np.nan]).to_csv(area_path, index=False)
+    assert ntfp_tasks.displace_table_on_another_area(None, table_path, area_path, 'fao_forest_ha')
+    assert len(glob.glob(str(tmp_path / 'gep_by_country_base_year_displaced_other_basis_*.csv'))) == 2
+
+
+def test_the_basis_check_runs_before_the_shared_existence_check():
+    from global_invest.ntfp import ntfp_tasks
+    source = inspect.getsource(ntfp_tasks.gep_calculation)
+    assert source.index('displace_table_on_another_area') < source.index('begin_gep_calculation')
+    assert 'accessible_forest_ha' not in source
+
+
 def test_ndvi_floor_drops_bare_and_unseen_forest():
     # Four forest cells and one non-forest. Raw NDVI is the value times 10,000, so 2500 is 0.25
     # and passes, 1500 is 0.15 and fails, and -9999 is no data and fails with it. The non-forest

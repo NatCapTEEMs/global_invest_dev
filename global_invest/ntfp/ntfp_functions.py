@@ -54,6 +54,31 @@ def nwfp_rate_long(price_wide_df):
     return long.dropna(subset=['nwfp_value_per_ha'])
 
 
+def table_rests_on_area(cached_df, area_df, area_column):
+    """Whether a cached valuation table was built on this area table, country by country.
+
+    True only when the cached table carries `area_column` and its value equals the area table's
+    in every country, missing matching missing. A table built on another area, or on an older
+    version of this one, gives False, so the caller recomputes instead of reusing it.
+
+    Args:
+        cached_df (pd.DataFrame): the valuation table found on disk, keyed on iso3_r250_label.
+        area_df (pd.DataFrame): the current area table, keyed on iso3_r250_label.
+        area_column (str): the area column both must carry.
+
+    Returns:
+        bool: True if the cached table rests on the current area table.
+    """
+    if area_column not in cached_df.columns or area_column not in area_df.columns:
+        return False
+    cached = cached_df.set_index('iso3_r250_label')[area_column].astype(float)
+    current = area_df.set_index('iso3_r250_label')[area_column].astype(float)
+    if not current.index.is_unique or not current.index.isin(cached.index).all():
+        return False
+    cached = cached[~cached.index.duplicated()].reindex(current.index)
+    return bool(((cached == current) | (cached.isna() & current.isna())).all())
+
+
 def ntfp_gep_by_country(area_df, value_per_ha_df, year, area_column, value_column='ntfp_gep'):
     """One row per country: the non-wood forest product rate times a forest area.
 
