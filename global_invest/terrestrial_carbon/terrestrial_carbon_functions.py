@@ -108,6 +108,46 @@ def generate_carbon_density_raster(lulc_path, cz_path, density_lookup, out_path)
 # surface, and the only work is pricing it and getting to one row per country.
 # =============================================================================
 
+# Floating-point slack when the stated price is compared with the series price rounded to cents.
+STATED_PRICE_TOLERANCE_USD = 1e-9
+
+
+def base_year_price_table(df_prices, price_column, year, stated_price=None):
+    """The carbon price to value with, as a `year` / `price_column` table.
+
+    Args:
+        df_prices (pd.DataFrame): the carbon price series, carrying `year` and `price_column`.
+        price_column (str): the price convention in force, e.g. 'rental scc r2%'.
+        year (int): the base year the stated price belongs to.
+        stated_price (float | None): the price as the method text prints it, in USD per Mg C. None
+            values with the series at full precision.
+
+    Returns:
+        pd.DataFrame: the whole series when no price is stated, else one row, the stated price.
+
+    Raises:
+        ValueError: if a price is stated and the series does not hold exactly one price for `year`,
+            or if the stated price is not that price rounded to cents, as when the base year, the
+            convention or the series changes and the stated price does not.
+    """
+    df_series = df_prices[[price_column, 'year']]
+    if stated_price is None:
+        return df_series
+    year_prices = df_series.loc[df_series['year'] == int(year), price_column].dropna()
+    if len(year_prices) != 1:
+        raise ValueError(
+            f"the '{price_column}' series holds {len(year_prices)} prices for {year}, and checking "
+            f"land_carbon_price_usd_per_mg_c ({stated_price}) needs exactly one.")
+    series_price = float(year_prices.iloc[0])
+    if not abs(float(stated_price) - round(series_price, 2)) <= STATED_PRICE_TOLERANCE_USD:
+        raise ValueError(
+            f"the stated carbon price {stated_price} is not the '{price_column}' series price for {year}, "
+            f"{series_price}, rounded to cents ({round(series_price, 2)}). Update "
+            f"land_carbon_price_usd_per_mg_c in es_parameters, or blank it in input_template to value "
+            f"with the series.")
+    return pd.DataFrame({price_column: [float(stated_price)], 'year': [int(year)]})
+
+
 def collapse_regions_to_countries(df_regions, df_price, price_column):
     """Per-region carbon stock summed to one row per country, priced at the base-year carbon price.
 

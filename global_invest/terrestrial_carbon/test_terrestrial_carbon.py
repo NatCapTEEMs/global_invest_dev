@@ -250,6 +250,61 @@ def test_every_country_keeps_a_row_with_missing_and_measured_zero_apart(tmp_path
     assert total == 13.0 * (2.0 + 0.0 + 10.0 + 7.0)
 
 
+def test_the_stated_price_replaces_the_series_price_and_must_be_its_rounding():
+    """13.19 values 2019, and 2018 has no price, so a stray year cannot be valued with it."""
+    series = pd.DataFrame({'year': [2018, 2019], 'scc': [12.0, 13.185088586933462], 'other': [1.0, 1.0]})
+    stated = tcf.base_year_price_table(series, 'scc', 2019, stated_price=13.19)
+    assert stated.to_dict('list') == {'scc': [13.19], 'year': [2019]}
+    full = tcf.base_year_price_table(series, 'scc', 2019)
+    assert full.to_dict('list') == {'scc': [12.0, 13.185088586933462], 'year': [2018, 2019]}
+    for year, price in ((2018, 13.19), (2019, 13.20), (2019, 13.18)):
+        with pytest.raises(ValueError, match='land_carbon_price_usd_per_mg_c'):
+            tcf.base_year_price_table(series, 'scc', year, stated_price=price)
+
+
+@pytest.mark.parametrize('series_price, stated, accepted', [
+    (13.185088586933462, 13.19, True),
+    (13.185088586933462, 13.185, False),              # within half a cent, and not a rounding
+    (13.185088586933462, 13.185088586933462, False),  # the unrounded price itself
+    (13.185088586933462, 13.19008, False),
+    (13.184, 13.18, True),
+    (13.184, 13.185, False),
+    (13.184, 13.19, False),
+])
+def test_only_the_price_rounded_to_cents_is_accepted(series_price, stated, accepted):
+    series = pd.DataFrame({'year': [2019], 'scc': [series_price]})
+    if accepted:
+        assert tcf.base_year_price_table(series, 'scc', 2019, stated_price=stated)['scc'].tolist() == [stated]
+    else:
+        with pytest.raises(ValueError, match='rounded to cents'):
+            tcf.base_year_price_table(series, 'scc', 2019, stated_price=stated)
+
+
+@pytest.mark.parametrize('years, prices, held', [
+    ([2018], [13.0], 0), ([2019], [np.nan], 0), ([2019, 2019], [13.19, 13.19], 2)])
+def test_a_stated_price_needs_exactly_one_series_price_for_the_year(years, prices, held):
+    series = pd.DataFrame({'year': years, 'scc': prices})
+    with pytest.raises(ValueError, match=f'holds {held} prices for 2019'):
+        tcf.base_year_price_table(series, 'scc', 2019, stated_price=13.19)
+
+
+def test_the_stated_price_is_configured_and_stays_out_of_the_shock_signature(tmp_path):
+    """A prefixed row would change every recorded shock signature, and a shock has no price."""
+    p, _ = _hydrated_from_a_copy_predating_the_row(tmp_path)
+    assert p.land_carbon_price_usd_per_mg_c == 13.19
+    settings, inputs = utilities._service_settings_and_inputs(p, 'terrestrial_carbon')
+    assert not [k for k in list(settings) + list(inputs) if 'price' in k]
+
+
+def test_the_price_table_reads_the_series_and_the_stated_price_off_p(tmp_path):
+    price_path = tmp_path / 'carbon_prices.xlsx'
+    pd.DataFrame({'year': [2019], 'scc': [13.1875]}).to_excel(price_path, index=False)
+    p = SimpleNamespace(gep_price_input_path=str(price_path), gep_price_convention='scc', gep_base_year=2019)
+    assert tct._price_table(p)['scc'].tolist() == [13.1875]
+    p.land_carbon_price_usd_per_mg_c = 13.19
+    assert tct._price_table(p)['scc'].tolist() == [13.19]
+
+
 def test_the_lookup_land_cover_is_configured_as_2010():
     """es_parameters names the 2010 map for the lookup, and es_config keeps 2019 for the base year."""
     params = pd.read_csv(os.path.join(os.path.dirname(utilities.__file__), 'input_template', 'es_parameters.csv'))
