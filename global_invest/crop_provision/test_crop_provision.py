@@ -1188,3 +1188,198 @@ def test_a_changed_input_rebuilds_the_tables_and_moves_them(tmp_path, monkeypatc
     change(p)
     assert cpt.gep_calculation(p) is not None, 'a warm project must not republish the old tables'
     assert _tables(p) != before
+
+
+# ---- The crop accounts: total, commercial and subsistence -------------------------------------------
+
+ISO3_BY_M49 = {10: 'AAA', 20: 'BBB', 30: 'CCC', 40: 'DDD', 688: 'SRB'}
+
+
+def _price_rows(rows):
+    """FAOSTAT producer-price rows: (M49, year, element code, value), all for item 1."""
+    return pd.DataFrame([{'Area Code (M49)': "'%03d" % m49, 'Item Code': 1, 'Element Code': element,
+                          'Year': year, 'Months': 'Annual value', 'Value': value}
+                         for m49, year, element, value in rows])
+
+
+def _fx(**rates):
+    return pd.DataFrame({'iso3': list(rates), 'year': 2019, 'lcu_per_usd': list(rates.values())})
+
+
+def test_a_country_price_far_above_the_world_median_becomes_that_median():
+    rows = _price_rows([(10, 2019, 5532, 100.0), (20, 2019, 5532, 110.0), (30, 2019, 5532, 120.0), (40, 2019, 5532, 900.0)])
+    out = cp.own_country_prices(rows, _fx(), ISO3_BY_M49, 1.5, 0.1).set_index('iso3')['price']
+    # Stata percentiles of 100, 110, 120, 900: median 115, quartiles 105 and 510, so the cut is 722.5.
+    assert out.to_dict() == {'AAA': 100.0, 'BBB': 110.0, 'CCC': 120.0, 'DDD': 115.0}
+
+
+def test_a_usd_price_copied_from_local_currency_is_converted_instead():
+    rows = _price_rows([(10, 2019, 5532, 500.0), (10, 2019, 5531, 500.0), (20, 2019, 5532, 90.0), (20, 2019, 5531, 90.0),
+                        (30, 2019, 5531, 800.0)])
+    out = cp.own_country_prices(rows, _fx(AAA=5.0, BBB=1.0, CCC=8.0), ISO3_BY_M49, 100, 0.1).set_index('iso3')
+    assert out['price'].to_dict() == {'AAA': 100.0, 'BBB': 90.0, 'CCC': 100.0}
+    assert out['price_source'].to_dict() == {'AAA': 'country_slc', 'BBB': 'country', 'CCC': 'country_slc'}
+
+
+def test_a_dissolved_states_price_goes_to_its_successor():
+    out = cp.own_country_prices(_price_rows([(891, 2005, 5532, 70.0)]), _fx(), ISO3_BY_M49, 1.5, 0.1)
+    assert out[['iso3', 'year', 'price']].values.tolist() == [['SRB', 2005, 70.0]]
+
+
+def test_two_areas_with_a_price_for_one_country_and_year_are_refused():
+    with pytest.raises(ValueError, match='share a key'):
+        cp.own_country_prices(_price_rows([(891, 2006, 5532, 70.0), (688, 2006, 5532, 72.0)]), _fx(), ISO3_BY_M49, 1.5, 0.1)
+
+
+def test_faostats_china_aggregate_is_not_added_to_the_mainland():
+    iso3_by_m49 = {156: 'CHN', 344: 'HKG'}
+    prices = cp.own_country_prices(_price_rows([(159, 2019, 5532, 90.0), (156, 2019, 5532, 80.0)]), _fx(), iso3_by_m49, 1.5, 0.1)
+    assert prices[['iso3', 'price']].values.tolist() == [['CHN', 80.0]]
+    raw = pd.DataFrame({'Area Code (M49)': ["'159", "'156", "'344"], 'Item Code': 2041, 'Element Code': 57, 'Y2019': [11.0, 10.0, 1.0]})
+    assert cp.reported_crop_value(raw, iso3_by_m49, 2019).to_dict() == {'CHN': 10000.0, 'HKG': 1000.0}
+
+
+def test_price_gaps_take_the_related_crop_then_the_neighbouring_years_and_never_extrapolate():
+    own = pd.DataFrame([('AAA', 1, 2017, 10.0), ('AAA', 1, 2020, 40.0), ('BBB', 2, 2019, 6.0), ('BBB', 3, 2019, 8.0),
+                        ('CCC', 1, 2017, 5.0)], columns=cp.CROP_YEAR_KEYS + ['price']).assign(price_source='country')
+    out = cp.fill_country_price_gaps(own, {'9': [2, 3]}, 2019).set_index(['iso3', 'item_code_fao'])
+    assert out['price'].to_dict() == {('AAA', 1): 30.0, ('BBB', 2): 6.0, ('BBB', 3): 8.0, ('BBB', 9): 7.0}
+    assert out.loc[('AAA', 1), 'price_source'] == 'country_interpolated'
+    assert out.loc[('BBB', 9), 'price_source'] == 'country_related_crop'
+
+
+def test_a_missing_price_takes_the_production_weighted_median_of_the_nearest_level():
+    production = pd.DataFrame([('AAA', 1, 10.0), ('BBB', 1, 90.0), ('CCC', 1, 5.0), ('DDD', 1, 2.0), ('DDD', 2, 4.0)],
+                              columns=['iso3', 'item_code_fao', 'total_production_tonnes']).assign(year=2019)
+    own = pd.DataFrame({'iso3': ['AAA', 'BBB'], 'item_code_fao': 1, 'year': 2019, 'price': [1000.0, 100.0]})
+    regions = pd.DataFrame({'iso3': ['AAA', 'BBB', 'CCC', 'DDD'], 'subregion': ['S1', 'S1', 'S1', 'S2'],
+                            'region': ['R1', 'R1', 'R1', 'R2']})
+    prices = own.drop(columns='year').assign(price_source='country')
+    out = cp.value_crops_at_weighted_prices(production, own, prices, regions, 2019).set_index(['iso3', 'item_code_fao'])
+    # A plain median of 1000 and 100 would be 550. The weighted one is the large producer's price.
+    assert out.loc[('CCC', 1), ['price', 'price_source', 'gross_value_usd']].tolist() == [100.0, 'subregion', 500.0]
+    assert out.loc[('DDD', 1), ['price', 'price_source']].tolist() == [100.0, 'world']
+    assert np.isnan(out.loc[('DDD', 2), 'gross_value_usd']), 'a crop nobody prices stays missing, not zero'
+
+
+def _accounts(reported_values=None):
+    crops = pd.DataFrame({'iso3': ['AAA', 'AAA', 'BBB', 'CCC'], 'gross_value_usd': [600.0, 400.0, 2000.0, 50.0]})
+    shares = pd.DataFrame({'iso3_r250_label': ['AAA'], 'smallholder_share_pct': [50.0], 'own_share_pct': [40.0]})
+    return cp.total_commercial_and_subsistence(
+        crops, pd.Series({'AAA': 0.3, 'BBB': 0.1}), shares, reported_values).set_index('iso3_r250_label')
+
+
+def test_commercial_and_subsistence_add_up_to_the_total_and_scope_stays_missing():
+    out = _accounts()
+    assert out.loc['AAA', ['crop_total_gep', 'crop_subsistence_gep', 'crop_commercial_gep']].tolist() == pytest.approx([300.0, 60.0, 240.0])
+    assert out.loc['BBB', 'crop_commercial_gep'] == out.loc['BBB', 'crop_total_gep'] == 200.0
+    assert np.isnan(out.loc['BBB', 'crop_subsistence_gep']), 'outside the scope is missing, not zero'
+    assert 'CCC' not in out.index, 'no rental rate, no account'
+
+
+def test_the_reported_value_basis_moves_subsistence_and_commercial_but_not_the_total():
+    out = _accounts(pd.Series({'AAA': 500.0}))
+    assert out.loc['AAA', ['crop_total_gep', 'crop_subsistence_gep', 'crop_commercial_gep']].tolist() == pytest.approx([300.0, 30.0, 270.0])
+    assert _accounts(pd.Series({'BBB': 1.0})).loc['AAA', 'crop_subsistence_gep'] == pytest.approx(60.0), 'no reported value, the total\'s is used'
+
+
+def _accounts_project(tmp_path, monkeypatch):
+    """The crop_accounts task on small files: two countries, two crops, one of them in the subsistence scope."""
+    p = _crop_project(tmp_path, monkeypatch)
+    source = tmp_path / 'source'
+    files = {name: str(source / (name + '.csv')) for name in ('prices', 'value', 'fx', 'shares', 'iso')}
+    pd.DataFrame([{'Area Code (M49)': m49, 'Item Code': item, 'Element Code': 5532, 'Year': 2019, 'Months': 'Annual value', 'Value': value}
+                  for m49 in ("'010", "'020") for item, value in ((100, 100.0), (200, 50.0))]).to_csv(files['prices'], index=False)
+    pd.DataFrame({'Area Code (M49)': ["'010"], 'Item Code': 2041, 'Element Code': 57, 'Y2019': 2.0}).to_csv(files['value'], index=False)
+    with open(files['fx'], 'w') as handle:
+        handle.write('x\n' * 4 + 'Country Name,Country Code,2019\nAaaland,AAA,1.0\nBbbland,BBB,1.0\n')
+    pd.DataFrame({'iso3_r250_label': ['AAA'], 'smallholder_share_pct': 50.0, 'own_share_pct': 40.0}).to_csv(files['shares'], index=False)
+    pd.DataFrame({'country-code': [10, 20], 'alpha-3': ['AAA', 'BBB'], 'region': ['Africa', 'Asia'],
+                  'sub-region': ['S1', 'S2'], 'intermediate-region': None}).to_csv(files['iso'], index=False)
+    vars(p).update(crop_accounts_fao_prices_bulk_path=files['prices'], crop_accounts_fao_value_path=files['value'],
+                   crop_accounts_fx_path=files['fx'], crop_accounts_subsistence_shares_path=files['shares'],
+                   crop_subsistence_iso3_path=files['iso'], crop_accounts_subsistence_value_basis='reported_first',
+                   crop_accounts_iqr_multiplier=1.5, crop_accounts_usd_copy_fx_tolerance=0.1, crop_accounts_items_left_out=[],
+                   crop_accounts_related_crops={}, crop_accounts_region_overrides={})
+    return p
+
+
+def _account_values(p):
+    df = pd.read_csv(p.results['crop_provision']['gep_by_country_base_year']).set_index('iso3_r250_label')
+    return df[['crop_total_gep', 'crop_commercial_gep', 'crop_subsistence_gep']]
+
+
+def test_the_account_is_rebuilt_when_its_value_basis_or_an_input_changes(tmp_path, monkeypatch):
+    p = _accounts_project(tmp_path, monkeypatch)
+    cpt.crop_accounts(p)
+    # 10 t at 100 and 10 t at 50 is 1500 gross, 150 at a rate of 0.1. Reported 2000 x 0.5 x 0.4 x 0.1 is 40.
+    assert _account_values(p).loc['AAA'].tolist() == pytest.approx([150.0, 110.0, 40.0])
+    assert _account_values(p).loc['BBB'].tolist() == pytest.approx([300.0, 300.0, np.nan], nan_ok=True)
+    p.crop_accounts_subsistence_value_basis = 'production_x_price'
+    cpt.crop_accounts(p)
+    assert _account_values(p).loc['AAA'].tolist() == pytest.approx([150.0, 120.0, 30.0])
+    pd.DataFrame({'iso3_r250_label': ['AAA'], 'smallholder_share_pct': 100.0, 'own_share_pct': 40.0}).to_csv(p.crop_accounts_subsistence_shares_path, index=False)
+    cpt.crop_accounts(p)
+    assert _account_values(p).loc['AAA'].tolist() == pytest.approx([150.0, 90.0, 60.0])
+
+
+def test_an_unchanged_account_is_reused(tmp_path, monkeypatch):
+    p = _accounts_project(tmp_path, monkeypatch)
+    cpt.crop_accounts(p)
+    monkeypatch.setattr(cp, 'own_country_prices', None)
+    assert cpt.crop_accounts(p) is True
+
+
+def test_a_missing_account_input_stops_the_run_and_the_earlier_account_does_not_replace_it(tmp_path, monkeypatch):
+    p = _accounts_project(tmp_path, monkeypatch)
+    p.results['crop_provision'] = {'gep_by_country_base_year': 'old.csv'}
+    p.crop_accounts_fx_path = str(tmp_path / 'absent.csv')
+    with pytest.raises(FileNotFoundError, match='crop_accounts_fx_path'):
+        cpt.crop_accounts(p)
+    assert p.results['crop_provision']['gep_by_country_base_year'] == p.crop_accounts_path
+    assert p.results['crop_provision']['earlier_basis_gep_by_country_base_year'] == 'old.csv'
+
+
+def _registered_after_gep_calculation(p):
+    return {name: '%s/gep_calculation/%s.csv' % (p.cur_dir, name)
+            for name in ('gep_by_country_base_year', 'gep_by_country_year_crop', 'gep_by_country_year', 'gep_by_year')}
+
+
+def test_erosion_and_water_still_find_the_earlier_per_crop_table_by_its_name(tmp_path, monkeypatch):
+    p = _accounts_project(tmp_path, monkeypatch)
+    p.run_this = 0
+    before = _registered_after_gep_calculation(p)
+    p.results['crop_provision'] = dict(before)
+    cpt.crop_accounts(p)
+    # The lookup water_supply_tasks and erosion_tasks make.
+    assert p.results.get('crop_provision', {}).get('gep_by_country_year_crop') == before['gep_by_country_year_crop']
+    assert p.results['crop_provision']['gep_by_country_base_year'] == p.crop_accounts_path
+    for name, path in before.items():
+        assert p.results['crop_provision']['earlier_basis_' + name] == path
+
+
+def test_registering_the_account_again_changes_nothing(tmp_path, monkeypatch):
+    p = _accounts_project(tmp_path, monkeypatch)
+    p.run_this = 0
+    p.results['crop_provision'] = _registered_after_gep_calculation(p)
+    cpt.crop_accounts(p)
+    once = dict(p.results['crop_provision'])
+    cpt.crop_accounts(p)
+    assert p.results['crop_provision'] == once
+    # gep_calculation registering its tables again on the same project, then the account.
+    p.results['crop_provision'].update(_registered_after_gep_calculation(p))
+    cpt.crop_accounts(p)
+    assert p.results['crop_provision'] == once
+
+
+def test_the_default_tree_publishes_the_account_last_and_then_reports():
+    from global_invest.crop_provision import crop_provision_initialize
+    names = []
+    crop_provision_initialize.build_gep_service_task_tree(SimpleNamespace(add_task=lambda task: names.append(task.__name__)))
+    assert names == ['gep_calculation', 'crop_subsistence_gep', 'crop_accounts', 'gep_result']
+
+
+def test_reported_crop_value_reads_all_crops_in_usd():
+    raw = pd.DataFrame({'Area Code (M49)': ["'010", "'010", "'020", "'030"], 'Item Code': [2041, 15, 2041, 2041],
+                        'Element Code': [57, 57, 58, 57], 'Y2019': [7.0, 3.0, 9.0, np.nan]})
+    assert cp.reported_crop_value(raw, ISO3_BY_M49, 2019).to_dict() == {'AAA': 7000.0}

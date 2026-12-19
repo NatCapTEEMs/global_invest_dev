@@ -360,6 +360,106 @@ def crop_subsistence_gep(p):
     return True
 
 
+# What the crop account reads that base data does not carry. es_parameters.csv says what each file is.
+CROP_ACCOUNTS_INPUTS = ('crop_accounts_fao_prices_bulk_path', 'crop_accounts_fao_value_path',
+                        'crop_accounts_fx_path', 'crop_accounts_subsistence_shares_path')
+
+
+def crop_accounts_signature(p):
+    """What crop_accounts' tables are made from, so a change of value basis or input file rebuilds them."""
+    settings, inputs = utilities._service_settings_and_inputs(
+        p, 'crop_accounts', ignore=('crop_accounts_path', 'crop_accounts_by_crop_path'))
+    settings['gep_base_year'] = int(p.gep_base_year)
+    for name in ('crop_accounts_related_crops', 'crop_accounts_region_overrides'):
+        settings[name] = getattr(p, name)
+    for name in ('crop_provision_fao_values_table_path', 'crop_subsistence_iso3_path',
+                 'crop_provision_cwon_annual_rental_rate_path', 'df_countries_csv_path'):
+        inputs[name] = utilities.file_fingerprint(str(getattr(p, name)))
+    return utilities._signature(settings, inputs, light_inputs=[__file__, crop_provision_functions.__file__, utilities.__file__])
+
+
+def crop_accounts(p):
+    """Total, commercial and subsistence crop GEP on the authors' November 2026 write-up. This is the
+    service's published account.
+
+    It runs after gep_calculation and crop_subsistence_gep and takes over the name of the published table.
+    Their tables keep their files, values and meaning and are registered as `earlier_basis_*`. Erosion
+    and agricultural water supply look up gep_by_country_year_crop, so that name also stays, on the
+    earlier basis, until those services are reviewed.
+    """
+    publish_inputs(p)
+    p.crop_accounts_path = os.path.join(p.cur_dir, 'crop_accounts_by_country.csv')
+    p.crop_accounts_by_crop_path = os.path.join(p.cur_dir, 'crop_accounts_by_country_crop.csv')
+    account = {'gep_by_country_base_year': p.crop_accounts_path,
+               'gep_by_country_base_year_crop': p.crop_accounts_by_crop_path}
+    registered = p.results.get('crop_provision', {})
+    # A second registration finds the account's own paths and the names it gave before, and changes neither.
+    earlier = {name if name.startswith('earlier_basis_') else 'earlier_basis_' + name: path
+               for name, path in registered.items() if path not in account.values()}
+    p.results['crop_provision'] = {**account, **earlier}
+    if 'gep_by_country_year_crop' in registered:
+        p.results['crop_provision']['gep_by_country_year_crop'] = registered['gep_by_country_year_crop']
+    if not p.run_this:
+        return p
+    missing = ['%s = %s' % (name, getattr(p, name)) for name in CROP_ACCOUNTS_INPUTS if not hb.path_exists(getattr(p, name))]
+    if missing:
+        raise FileNotFoundError(
+            'The crop account has no input file for %s. Put it there, or set the parameter in the project\'s '
+            'input/es_parameters.csv. The earlier account is on another method and does not stand in for it.'
+            % '; '.join(missing))
+    outputs = [p.crop_accounts_path, p.crop_accounts_by_crop_path]
+    signature = crop_accounts_signature(p)
+    signature_path = os.path.join(p.cur_dir, 'run_signature.json')
+    if utilities.outputs_reuse_reason(outputs, signature, signature_path) is None:
+        return True
+
+    base_year = int(p.gep_base_year)
+    df_values = pd.read_csv(p.crop_provision_fao_values_table_path,
+                            usecols=crop_provision_functions.CROP_YEAR_KEYS + ['total_production_tonnes'])
+    df_production = df_values[~df_values['item_code_fao'].isin(p.crop_accounts_items_left_out)]
+    df_prices = pd.read_csv(p.crop_accounts_fao_prices_bulk_path, encoding='utf-8-sig', usecols=[
+        'Area Code (M49)', 'Item Code', 'Element Code', 'Year', 'Months', 'Value'])
+    df_prices = df_prices[df_prices['Item Code'].isin(df_production['item_code_fao'].unique())]
+    df_iso = pd.read_csv(p.crop_subsistence_iso3_path)
+    iso3_by_m49 = dict(zip(df_iso['country-code'], df_iso['alpha-3']))
+    df_fx = pd.read_csv(p.crop_accounts_fx_path, skiprows=4, encoding='utf-8-sig')
+    df_fx = df_fx.melt(id_vars=['Country Code'], value_vars=[c for c in df_fx.columns if c.isdigit()],
+                       var_name='year', value_name='lcu_per_usd').rename(columns={'Country Code': 'iso3'})
+    df_fx['year'] = df_fx['year'].astype(int)
+
+    df_own = crop_provision_functions.own_country_prices(
+        df_prices, df_fx, iso3_by_m49, p.crop_accounts_iqr_multiplier, p.crop_accounts_usd_copy_fx_tolerance)
+    df_crops = crop_provision_functions.value_crops_at_weighted_prices(
+        df_production, df_own,
+        crop_provision_functions.fill_country_price_gaps(df_own, p.crop_accounts_related_crops, base_year),
+        crop_provision_functions.un_regions(df_iso, p.crop_accounts_region_overrides),
+        base_year)
+    df_rates = read_annual_rental_rates(p.crop_provision_cwon_annual_rental_rate_path,
+                                        p.crop_provision_cwon_annual_rental_rate_sha256)
+    # The write-up starts subsistence from FAOSTAT's reported crop value and uses the total's gross value
+    # where there is none. production_x_price reproduces the results sheet, which uses the total's throughout.
+    if p.crop_accounts_subsistence_value_basis == 'reported_first':
+        reported_values = crop_provision_functions.reported_crop_value(
+            pd.read_csv(p.crop_accounts_fao_value_path, encoding='ISO-8859-1', usecols=[
+                'Area Code (M49)', 'Item Code', 'Element Code', 'Y%d' % base_year]), iso3_by_m49, base_year)
+    elif p.crop_accounts_subsistence_value_basis == 'production_x_price':
+        reported_values = None
+    else:
+        raise ValueError('crop_accounts_subsistence_value_basis is %r; it takes reported_first or '
+                         'production_x_price.' % p.crop_accounts_subsistence_value_basis)
+    df_accounts = crop_provision_functions.total_commercial_and_subsistence(
+        df_crops, df_rates.set_index('wb_code')['yr%d' % base_year],
+        pd.read_csv(p.crop_accounts_subsistence_shares_path), reported_values)
+    df_accounts['year'] = base_year
+
+    hb.df_write(df_crops, p.crop_accounts_by_crop_path)
+    utilities.write_gep_by_country(p, df_accounts, p.crop_accounts_path)
+    utilities.write_outputs_signature(signature, signature_path)
+    hb.log('Crop accounts for %d, subsistence on %s: total %.9g USD, commercial %.9g, subsistence %.9g.' % (
+        base_year, p.crop_accounts_subsistence_value_basis, *df_accounts[['crop_total_gep', 'crop_commercial_gep', 'crop_subsistence_gep']].sum()))
+    return True
+
+
 def gep_result(p):
     """Render the results report(s). Shared implementation in utilities."""
     publish_inputs(p)
