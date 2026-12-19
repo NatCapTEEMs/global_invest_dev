@@ -78,7 +78,11 @@ for k, v in p.results[service_label].items():
     # E.g., generate manuscript-ready tables, calculate total values for inline text, make plot pngs, etc
     if k == 'gep_by_country_base_year':
         total_agricultural_value = df['livestock_provision_gep'].sum(min_count=1)
-        p.gep_by_country_base_year_table = df[['iso3_r250_name', 'livestock_provision_gep']]
+        cwon_total = df['livestock_provision_gep_cwon'].sum(min_count=1)
+        added_meats_total = df['livestock_provision_gep_added_meats'].sum(min_count=1)
+        n_incomplete = int((df['n_meats_valued'] < df['n_meats_produced']).sum())
+        p.gep_by_country_base_year_table = df[['iso3_r250_name', 'livestock_provision_gep', 'livestock_provision_gep_cwon',
+                                               'livestock_provision_gep_added_meats', 'meat_coverage']]
 
         # Group by useful aggregation columns explicitly and assign each as an attribute to p.
         # min_count=1: a group whose countries are all missing (Antarctica, Seven seas) stays
@@ -130,15 +134,15 @@ for k, v in p.results[service_label].items():
     
 
     if k == 'gep_by_year':
-        p.gep_by_year_table = df[['year', 'livestock_provision_gep']]
+        p.gep_by_year_table = df[['year', 'livestock_provision_gep_cwon']]
         # Keep the years with a positive value (zero and missing years are not plotted)
-        p.gep_by_year_table = p.gep_by_year_table[p.gep_by_year_table['livestock_provision_gep'] > 0]
+        p.gep_by_year_table = p.gep_by_year_table[p.gep_by_year_table['livestock_provision_gep_cwon'] > 0]
         hb.df_write(p.gep_by_year_table, os.path.join(utilities.report_dir(), 'gep_by_year_table.csv'))
 
         # Also make a basic line graph as a png
         plt.figure(figsize=(10, 6))
-        plt.plot(p.gep_by_year_table['year'], p.gep_by_year_table['livestock_provision_gep'], marker='o')
-        plt.title('GEP by Year')  
+        plt.plot(p.gep_by_year_table['year'], p.gep_by_year_table['livestock_provision_gep_cwon'], marker='o')
+        plt.title('GEP by Year, CWoN account without the added meats')
         plt.xlabel('Year')
         plt.ylabel('Gross Ecosystem Product (GEP)')
         plt.grid(True)
@@ -147,7 +151,7 @@ for k, v in p.results[service_label].items():
 
 ```
 
-Livestock provision, CWoN livestock revenue times the CWoN land rental rate, is valued at $`{python} f"{total_agricultural_value:,.2f}"` in the base year. The tables below aggregate it by income group, region, continent and subregion. A group whose countries are all missing shows as missing.
+Livestock provision is valued at $`{python} f"{total_agricultural_value:,.2f}"` in the base year. It is the sum of CWoN's own account, $`{python} f"{cwon_total:,.2f}"`, and nine meats added from FAOSTAT, $`{python} f"{added_meats_total:,.2f}"`, both at the CWoN land rental rate. In `{python} f"{n_incomplete}"` countries at least one meat is produced and has no rent, so the total is partial, or missing where nothing else is valued. The tables below aggregate it by income group, region, continent and subregion. A group whose countries are all missing shows as missing.
 
 ## GEP by Country in Base Year, mapped
 
@@ -176,6 +180,9 @@ display(p.gep_by_continent_base_year_table)
 display(p.gep_by_subregion_base_year_table)
 ```
 ## GEP  Over Time
+
+This series is CWoN's own account, without the added meats, which are valued for the base year only. CWoN values the meats up to 2000 and not from 2001, so the series is not comparable across that year.
+
 ```{python}
 
 display(Image(os.path.join(utilities.report_dir(), 'gep_by_year_plot.png')))

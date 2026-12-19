@@ -431,3 +431,70 @@ def test_the_staged_cwon_tables_give_the_2019_rent_and_agree_with_the_product_re
     check = check[check['year'] == 2019]
     assert (check['livestock_provision_gep'].isna() == check['product_rent_sum'].isna()).all()
     assert check['difference'].abs().max() < 1e-5
+
+
+# The base year's nine meats from FAOSTAT. AAA produces cattle with a price and sheep without one,
+# BBB has a price and no rental rate, and 159 is FAO's China aggregate, which is no country.
+M49 = {10: 'AAA', 20: 'BBB', 30: 'CCC'}
+MEATS = {'944': 'cattle', '1012': 'sheep'}
+
+
+def _fao_meats(rows):
+    return pd.DataFrame(rows, columns=['Area Code (M49)', 'Item Code', 'Element Code', 'Unit', 'Y2019'])
+
+
+FAO_MEATS = _fao_meats([
+    ("'010", 944, 57, '1000 USD', 5.0), ("'010", 944, 152, '1000 Int$', 6.0),
+    ("'010", 1012, 152, '1000 Int$', 2.0), ("'010", 1012, 57, '1000 USD', np.nan),
+    ("'020", 944, 57, '1000 USD', 1.0), ("'020", 1012, 152, '1000 Int$', 0.0),
+    ("'159", 944, 57, '1000 USD', 99.0), ("'010", 1017, 57, '1000 USD', 7.0)])
+RATES = pd.DataFrame({'countrycode': ['AAA', 'CCC', 'AAA'], 'year': [2019, 2019, 2018], 'rental_rate': [0.2, 0.5, 0.9]})
+PRODUCTS = pd.DataFrame({'countrycode': ['AAA', 'AAA', 'CCC', 'AAA'], 'itemcode': [882, 944, 882, 944],
+                         'item': ['milk', 'cattle', 'milk', 'cattle'], 'year': [2019, 2019, 2019, 2000],
+                         'product_rent': [100.0, np.nan, 40.0, 3.0]})
+
+
+def test_fao_meat_values_are_dollars_and_keep_a_producer_without_a_price_as_missing():
+    out = lp.fao_meat_values(FAO_MEATS, MEATS, M49, 2019).set_index(['countrycode', 'itemcode'])['gross_production_value']
+    assert out[('AAA', 944)] == 5000.0                  # 5 thousand USD
+    assert pd.isna(out[('AAA', 1012)])                  # produced, no price: missing, not zero
+    assert out[('BBB', 944)] == 1000.0
+    assert len(out) == 3                                # no aggregate, no other item, no non-producer
+
+
+def test_fao_meat_values_refuse_another_unit_and_a_repeated_country_meat():
+    with pytest.raises(ValueError, match='1000 USD'):
+        lp.fao_meat_values(FAO_MEATS.assign(Unit='USD'), MEATS, M49, 2019)
+    with pytest.raises(ValueError, match='two usd values'):
+        lp.fao_meat_values(pd.concat([FAO_MEATS, FAO_MEATS.iloc[:1]]), MEATS, M49, 2019)
+
+
+def test_the_rental_rate_is_applied_once_to_the_meats_and_never_to_cwons_rents():
+    meats = lp.fao_meat_values(FAO_MEATS, MEATS, M49, 2019)
+    out = lp.product_components(PRODUCTS, meats, RATES, 2019).set_index(['countrycode', 'itemcode'])['product_rent']
+    assert out[('AAA', 944)] == pytest.approx(1000.0)   # 5000 x 0.2, the 2019 rate
+    assert out[('AAA', 882)] == 100.0 and out[('CCC', 882)] == 40.0
+    assert pd.isna(out[('BBB', 944)])                   # a value and no rate
+    assert pd.isna(out[('AAA', 1012)])
+
+
+def test_a_meat_cwon_already_values_is_refused():
+    meats = lp.fao_meat_values(FAO_MEATS, MEATS, M49, 2019)
+    with pytest.raises(ValueError, match='944'):
+        lp.product_components(PRODUCTS.assign(product_rent=1.0), meats, RATES, 2019)
+
+
+def test_the_meats_add_to_cwons_account_which_stays_beside_the_total():
+    components = lp.product_components(PRODUCTS, lp.fao_meat_values(FAO_MEATS, MEATS, M49, 2019), RATES, 2019)
+    cwon = pd.DataFrame({'countrycode': ['AAA', 'CCC', 'DDD'], 'year': 2019, 'livestock_revenue': [500.0, 80.0, np.nan],
+                         'rental_rate': [0.2, 0.5, np.nan], 'livestock_provision_gep': [100.0, 40.0, np.nan]})
+    out = lp.add_meats_to_rent(cwon, components).set_index('countrycode')
+    assert out.loc['AAA', 'livestock_provision_gep'] == pytest.approx(1100.0)
+    assert out['livestock_provision_gep_cwon'].dropna().to_dict() == {'AAA': 100.0, 'CCC': 40.0}
+    assert out.loc['CCC', 'livestock_provision_gep'] == 40.0
+    assert pd.isna(out.loc['DDD', 'livestock_provision_gep']) and pd.isna(out.loc['BBB', 'livestock_provision_gep'])
+    assert out.loc['AAA', 'meats_without_value'] == 'sheep' and out.loc['BBB', 'meats_without_value'] == 'cattle'
+    assert out['meat_coverage'].to_dict() == {
+        'AAA': 'some meats valued', 'BBB': 'no meat valued', 'CCC': 'no production of these meats reported',
+        'DDD': 'no production of these meats reported'}
+    assert (out['year'] == 2019).all()

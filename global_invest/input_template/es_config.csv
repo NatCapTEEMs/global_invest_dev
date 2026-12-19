@@ -6,7 +6,7 @@ renewable_energy_provision,wind_enery_provision solar_enery_provision geothermal
 extractive_materials_provision,extractive_materials_provision,,2019.0,resource rent (WB mineral rents),global_invest/extractive_materials_provision/API_NY.GDP.MKTP.CD_DS2_en_csv_v2_130122.csv,computed,global_invest/extractive_materials_provision/API_NY.GDP.MINR.RT.ZS_DS2_en_csv_v2_6559.csv,,n/a,n/a
 coastal_protection,coastal_protection,,2019.0,"value per hectare, coral benefit deflated",global_invest/coastal_protection/data_mangroves_2019.xlsx,computed,computed,,n/a,n/a
 crop_provision,crop_provision,commercial,2019.0,gross production value x land rental rate,computed,computed,computed,,n/a,n/a
-livestock_provision,livestock_provision,commercial,2019.0,CWoN livestock revenue x CWoN land rental rate,computed,computed,computed,,n/a,n/a
+livestock_provision,livestock_provision,commercial,2019.0,(CWoN livestock revenue + FAO value of nine meats) x CWoN land rental rate,computed,computed,computed,,n/a,n/a
 fisheries,fish_provision,,2019.0,resource rent (CWoN 2024),computed,computed,computed,,,
 erosion,erosion_control,,2019.0,crop production value,computed,computed,computed,,n/a,n/a
 landslide_mitigation,landslide_mitigation,,2019.0,VSL (avoided mortality),landslide_mitigation/input_data_raw,computed,computed,,n/a,ee_r264_id

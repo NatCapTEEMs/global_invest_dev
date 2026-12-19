@@ -15,53 +15,89 @@ format:
 
 Livestock provision is valued as the annual resource rent attributable to the land used in
 livestock production, following the authors' write-up (`Livestock_Provision.docx`, version of
-26 October 2026) and the agricultural-land framework of The Changing Wealth of Nations 2024. The
-base year is 2019, in 2019 US dollars.
+26 October 2026) and the agricultural-land framework of The Changing Wealth of Nations 2024 (CWoN).
+The base year is 2019, in 2019 US dollars. CWoN has no 2019 value for nine meats that the write-up
+includes, so the library adds them from FAOSTAT. The result extends CWoN's account and does not
+reproduce it.
 
 ## Data and Methods
 
 For country $i$,
 
 $$
-\text{GEP}_{i,2019} = \text{Revenue}_{i,2019} \times \lambda_{i,2019}
+\text{GEP}_{i,2019} = \left(\text{Revenue}_{i,2019} + \sum_{m} \text{Meat}_{i,m,2019}\right) \times \lambda_{i,2019}
 $$
 
-where Revenue is CWoN's total livestock production revenue and $\lambda$ is CWoN's land rental
-rate, land costs as a share of the total value of production. Both come from the CWoN 2024
-reproducibility package (`land_pasture_revenue_total.xlsx` and `land_rental_rates.xlsx`).
-Revenue is in current US dollars, hence 2019 dollars for this run. The rental rate is a
-dimensionless share. CWoN builds the revenue from the products of
-its Table 22: indigenous meat of ten species, whole fresh milk of five, and hides, skins, wool and
-hair.
+where Revenue is CWoN's livestock production revenue, $\text{Meat}_{i,m}$ is FAOSTAT's gross
+production value of meat $m$, and $\lambda$ is CWoN's land rental rate, land costs as a share of the
+total value of production. The rental rate is a dimensionless share and is applied once.
 
-A country missing either input is missing, not zero. A zero would come only from a zero product
-of two present inputs, and none occurs in 2019.
+**CWoN products.** Revenue and the rental rate come from the CWoN 2024 reproducibility package
+(`land_pasture_revenue_total.xlsx` and `land_rental_rates.xlsx`). Revenue is in current US dollars,
+hence 2019 dollars for this run. In 2019 it covers the milk of cattle, buffalo, sheep, goats and
+camels, cattle hides, sheep skins, wool and game meat.
+
+**Added meats.** CWoN's Table 22 also lists indigenous meat of cattle, buffalo, sheep, goats, horses,
+asses, mules, camels and other camelids. The package values them up to 2000 and leaves them blank
+from 2001. Their 2019 value is FAOSTAT's gross production value in current US dollars (element 57,
+bulk file of 7 May 2026). That value is production times farm-gate price, and FAO states livestock
+in terms of indigenous meat. It is already in 2019 dollars, so nothing is deflated. FAO flags all
+these values as estimates.
+
+**Products left out.** Buffalo hides, goat skins, sheep skins with wool and horse hair are in Table 22
+and have no 2019 value in either source. They are not counted, and they are not zeros.
+
+A value or a rental rate that is missing leaves the product missing, not zero. A country's total is
+the sum of the products that have a rent. A country with none is missing.
 
 ## Verification
+
+The checks below on CWoN's own account are unchanged by the added meats, and that account is
+published beside the total as `livestock_provision_gep_cwon`.
 
 The package also gives the rent product by product (`land_pasture_rent_cd.xlsx`). Summed by
 country for 2019 it equals revenue times rate on all 189 valued countries (largest difference
 $0.0000005), with the same countries missing. The run log reports this check.
 
-The values equal the authors' own country column in the shared results sheet (largest relative
-difference 5e-10, display rounding) and cover the same 189 countries. These checks reproduce
-CWoN's published pasture rents. They do not validate them against independent data. The
+CWoN's account equals the country column the authors had in the shared results sheet in October 2026
+(largest relative difference 5e-10, display rounding) and covers the same 189 countries. The sheet
+has no livestock values now, so the total with the added meats has nothing to be compared with
+there. These checks reproduce
+the rents in the held CWoN 2024 package. They do not validate them against independent data. The
 authors' code register records validation for the earlier FAOSTAT construction: a comparison
 with FAO values, done but not documented, and a comparison with non-FAO sources, outstanding.
 No comparison with non-FAO livestock data has been made for the CWoN values used here.
 
+The two sources can be compared on the meats in 2000, the last year CWoN values them. Over 460
+country-meat pairs CWoN's revenue is $114.7bn and FAOSTAT's value is $132.6bn. The median ratio is
+1.005, and 39% of the pairs agree within 10%. Single countries can therefore differ a good deal
+from what CWoN's own prices give.
+
 ## Feed-share diagnostic
 
 GLEAM 3's ecosystem-provided feed share (grass and leaves, crop residues, fodder crop and
-by-products over total dry-matter intake) is applied to the same CWoN revenue and written beside
+by-products over total dry-matter intake) is applied to CWoN's revenue, without the added meats, and written beside
 the headline as `livestock_provision_gep_feed_share`. It is a diagnostic. The account's value is
-revenue times rental rate.
+the production value times the rental rate.
 
 ## Coverage
 
 The published table is one row for each of the account's 250 countries. 189 carry a value, none
-is zero, and 61 are missing because CWoN has no revenue or no rental rate for them. CWoN's code
-CHI (Channel Islands) has no r250 country and no value.
+is zero, and 61 are missing because they have no product with both a value and a rental rate.
+CWoN's code CHI (Channel Islands) has no r250 country and no value.
+
+The added meats have a rent in 111 countries. In 70 countries at least one of the nine meats is
+produced and has no rent, so the total is partial, or missing where nothing else is valued. Cook
+Islands and Puerto Rico have FAO values and no CWoN rental rate. The unvalued meats are 8% of the
+nine meats' output, weighted by FAO's constant international dollars. The columns
+`n_meats_produced`, `n_meats_valued`, `meats_without_value` and `meat_coverage` show this for each
+country. They describe the nine meats only, not CWoN's products or the four products left out.
+
+The meats are added for the base year only. The tables by year keep CWoN's own account, which values
+the meats to 2000 and not afterwards, so it is not comparable across that year.
+
+The FAOSTAT file is not in the shared base data. Each project supplies it in its `input/` folder at
+the path given in `es_parameters.csv`.
 
 ## Earlier construction
 
@@ -77,3 +113,5 @@ livestock revenue, and the library now follows it.
    <https://reproducibility.worldbank.org/catalog/194>
 3. FAO (2023). *Global Livestock Environmental Assessment Model (GLEAM) 3*.
    <https://www.fao.org/gleam/en/>
+4. FAO (2026). *FAOSTAT: Value of Agricultural Production*, bulk file of 7 May 2026, retrieved
+   9 November 2026. <https://www.fao.org/faostat/en/#data/QV>. Licence: CC BY 4.0.

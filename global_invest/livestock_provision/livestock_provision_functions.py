@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Livestock-provision science: CWoN livestock revenue x the CWoN land rental rate.
+"""Livestock-provision science: livestock production value x the CWoN land rental rate.
 
 The valuation follows the authors' write-up (Livestock_Provision.docx, 26 Oct 2026) and the
 agricultural-land framework of The Changing Wealth of Nations 2024: a country's livestock rent is
@@ -9,6 +9,10 @@ Table 22 (indigenous meat, whole fresh milk, hides, skins, wool, hair), and the 
 as a share of the value of production. Revenue is in current US dollars, hence 2019 dollars for a
 2019 run, and the rental rate is a dimensionless share, so nothing here converts currency.
 
+From 2001 the package has no value for the nine indigenous meats, so its 2019 revenue is milk,
+hides, skins, wool and game. The base year adds those meats from FAOSTAT's gross production value
+in current US dollars, at the same rental rate. CWoN's own account is kept beside the total.
+
 The package also ships the rent product by product. Summed by country it must equal revenue x
 rate, which `product_rent_check` measures: the companion tables are a check on each other, not a
 second estimate.
@@ -17,11 +21,15 @@ feed_lambda_by_country computes the ecosystem-provided share of livestock feed f
 is applied to the same CWoN revenue as a diagnostic beside the headline, not in its place.
 
 Every function here is a pure transformation over frames, which is what the tests exercise. The
-task module reads the three CWoN tables and passes the frames in.
+task module reads the CWoN and FAOSTAT tables and passes the frames in.
 """
 import pandas as pd
 
 from global_invest import utilities
+
+# FAOSTAT "Gross Production Value (constant 2014-2016 thousand I$)". FAO fills it wherever a country
+# produces an item, with or without a price, so it says who the producers are.
+FAOSTAT_INTERNATIONAL_VALUE_ELEMENT = 152
 
 
 def cwon_series_long(df, value_name):
@@ -82,6 +90,117 @@ def product_rent_check(rent_long, product_rent_long):
     out = rent_long[['countrycode', 'year', 'livestock_provision_gep']].merge(
         summed, on=['countrycode', 'year'], how='outer')
     out['difference'] = out['livestock_provision_gep'] - out['product_rent_sum']
+    return out
+
+
+def fao_meat_values(df_fao, meats, iso3_by_m49, year):
+    """FAOSTAT's gross production value of the named meats, per country, in the year's US dollars.
+
+    FAO gives a country's meat in constant international dollars wherever it produces it, and in
+    current US dollars only where it has a price. The first says which countries produce a meat, so
+    a producer without a dollar value stays in the table with a missing value.
+
+    Args:
+        df_fao (pd.DataFrame): the FAOSTAT Value of Production bulk table, wide layout.
+        meats (dict): FAO item code -> short name.
+        iso3_by_m49 (dict): M49 code -> ISO3. Areas outside it, FAO's aggregates among them, are dropped.
+        year (int): the year wanted.
+
+    Returns:
+        pd.DataFrame: countrycode, itemcode, item, gross_production_value (USD), one row per
+        country and meat it produces.
+
+    Raises:
+        ValueError: if the dollar values are not in thousand USD, or a country repeats a meat.
+    """
+    meats = {int(code): name for code, name in meats.items()}
+    df = df_fao[df_fao['Item Code'].isin(list(meats))].copy()
+    df['countrycode'] = (df['Area Code (M49)'].astype(str).str.replace("'", '', regex=False)
+                         .astype(int).map(iso3_by_m49))
+    df = df[df['countrycode'].notna()]
+    keys = ['countrycode', 'Item Code']
+    is_usd = df['Element Code'] == utilities.FAOSTAT_GROSS_PRODUCTION_VALUE_ELEMENT
+    if not (df.loc[is_usd, 'Unit'] == utilities.FAOSTAT_VALUE_UNIT).all():
+        raise ValueError('The FAOSTAT current-dollar values are not all in %s.' % utilities.FAOSTAT_VALUE_UNIT)
+    columns = {}
+    for name, rows in (('usd', df[is_usd]),
+                       ('international', df[df['Element Code'] == FAOSTAT_INTERNATIONAL_VALUE_ELEMENT])):
+        if rows.duplicated(keys).any():
+            raise ValueError('FAOSTAT gives a country two %s values of one meat.' % name)
+        columns[name] = pd.to_numeric(rows.set_index(keys)['Y%d' % year], errors='coerce')
+    out = pd.DataFrame(columns).rename_axis(['countrycode', 'itemcode']).reset_index()
+    out = out[out['usd'].notna() | (out['international'] > 0)]
+    out['item'] = out['itemcode'].map(meats)
+    out['gross_production_value'] = out['usd'] * utilities.FAOSTAT_THOUSAND_USD
+    return out[['countrycode', 'itemcode', 'item', 'gross_production_value']].reset_index(drop=True)
+
+
+def product_components(product_rent_long, meat_values, rate_long, year):
+    """Every product's rent in the year: CWoN's own rows, then the meats at the same rental rate.
+
+    Args:
+        product_rent_long (pd.DataFrame): countrycode, itemcode, item, year, product_rent (CWoN).
+        meat_values (pd.DataFrame): fao_meat_values' output for the same year.
+        rate_long (pd.DataFrame): countrycode, year, rental_rate (CWoN).
+        year (int): the year.
+
+    Returns:
+        pd.DataFrame: countrycode, itemcode, item, source, gross_production_value, rental_rate,
+        product_rent. CWoN rows without a rent are left out and carry no gross value, because the
+        package gives these products as rents. A meat missing its value or its rate keeps a
+        missing rent.
+
+    Raises:
+        ValueError: if CWoN already values one of the meats in the year, which counts it twice.
+    """
+    cwon = product_rent_long[(product_rent_long['year'] == year) & product_rent_long['product_rent'].notna()]
+    twice = sorted(set(cwon['itemcode']) & set(meat_values['itemcode']))
+    if twice:
+        raise ValueError('CWoN already values items %s in %d, so adding them counts them twice.' % (twice, year))
+    rates = rate_long[rate_long['year'] == year].set_index('countrycode')['rental_rate']
+    cwon = cwon[['countrycode', 'itemcode', 'item', 'product_rent']].assign(source='CWoN 2024')
+    meats = meat_values.assign(source='FAOSTAT')
+    out = pd.concat([cwon, meats], ignore_index=True)
+    out['rental_rate'] = out['countrycode'].map(rates)
+    is_meat = out['source'] == 'FAOSTAT'
+    out.loc[is_meat, 'product_rent'] = out['gross_production_value'] * out['rental_rate']
+    return out[['countrycode', 'itemcode', 'item', 'source', 'gross_production_value', 'rental_rate',
+                'product_rent']].sort_values(['countrycode', 'itemcode'], ignore_index=True)
+
+
+def add_meats_to_rent(cwon_rent_year, components):
+    """The year's livestock rent per country: CWoN's account plus the rent of the added meats.
+
+    CWoN's own account stays beside the total. A country with only one of the two parts carries that
+    part, and a country with neither is missing. The coverage columns say what a total leaves out.
+
+    Args:
+        cwon_rent_year (pd.DataFrame): cwon_livestock_rent's rows for one year.
+        components (pd.DataFrame): product_components' output for the same year.
+
+    Returns:
+        pd.DataFrame: cwon_rent_year with livestock_provision_gep as the total,
+        livestock_provision_gep_cwon, livestock_provision_gep_added_meats, n_meats_produced,
+        n_meats_valued, meats_without_value and meat_coverage.
+    """
+    meats = components[components['source'] == 'FAOSTAT']
+    by_country = meats.groupby('countrycode')
+    added = pd.DataFrame({
+        'livestock_provision_gep_added_meats': by_country['product_rent'].sum(min_count=1),
+        'n_meats_produced': by_country.size(),
+        'n_meats_valued': by_country['product_rent'].count(),
+        'meats_without_value': meats[meats['product_rent'].isna()].groupby('countrycode')['item'].agg(', '.join),
+    }).rename_axis('countrycode').reset_index()
+    out = cwon_rent_year.rename(columns={'livestock_provision_gep': 'livestock_provision_gep_cwon'})
+    out = out.merge(added, on='countrycode', how='outer')
+    out['year'] = out['year'].fillna(cwon_rent_year['year'].iloc[0]).astype(int)
+    out['livestock_provision_gep'] = out[
+        ['livestock_provision_gep_cwon', 'livestock_provision_gep_added_meats']].sum(axis=1, min_count=1)
+    out[['n_meats_produced', 'n_meats_valued']] = out[['n_meats_produced', 'n_meats_valued']].fillna(0).astype(int)
+    out['meat_coverage'] = 'some meats valued'
+    out.loc[out['n_meats_valued'] == 0, 'meat_coverage'] = 'no meat valued'
+    out.loc[out['n_meats_valued'] == out['n_meats_produced'], 'meat_coverage'] = 'all meats valued'
+    out.loc[out['n_meats_produced'] == 0, 'meat_coverage'] = 'no production of these meats reported'
     return out
 
 
