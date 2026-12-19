@@ -1,6 +1,6 @@
 """Run hydropower, agricultural and domestic water valuations and their report.
 
-Requires the commercial crop country-item table and staged service inputs.
+Requires crop_provision's published crop account and staged service inputs.
 Paths and parameters are supplied through the shared input templates.
 """
 import hazelbean as hb

@@ -663,23 +663,70 @@ def one_row_per_country(df_components):
 # e229f881, Code/5-GEP-ag-rain-irr.qmd). Each component is a water-contribution coefficient
 # times the monetary basis of the production it supports. The basis is the CALLER's: the
 # author's reference basis is theta x GPV 2020, and the account's basis is the 2019
-# commercial crop-provision values with SPAM's irrigated and rainfed shares retained --
+# crop rent of the published crop account with SPAM's irrigated and rainfed shares retained --
 # same arithmetic, different basis frame, so the reference reproduction and the account
 # valuation are the same function.
 AGRICULTURE_LAMBDA_COLUMNS = ('lambda_gn_rf', 'lambda_gn_ir', 'lambda_bl_ir', 'lambda_total_ir')
 AGRICULTURE_VMR_LAMBDA_COLUMNS = ('lambda_gn_rf_vmr', 'lambda_gn_ir_vmr')
 
 
+def crop_rent_from_account(crop_df, country_df, item_names_df, year):
+    """The published crop account's rent per country and crop: gross value times the country's rental rate.
+
+    The account publishes the gross value by crop and the rate by country. Their product is the
+    crop's part of crop_total_gep, so water values the same crop rent the account reports. The rate
+    is applied once, here. A country without a rate has no crop account, and its crops stay missing.
+
+    Args:
+        crop_df (pd.DataFrame): crop_accounts_by_country_crop, with iso3, item_code_fao and gross_value_usd.
+        country_df (pd.DataFrame): crop_accounts_by_country, with iso3_r250_label, year, rental_rate and
+            crop_total_gep.
+        item_names_df (pd.DataFrame): FAOSTAT's item list, with Item Code and Item.
+        year (int): the account year.
+
+    Returns:
+        pd.DataFrame: iso3_r250_label, crop (the FAOSTAT item name), year and crop_rent, USD.
+
+    Raises:
+        ValueError: if the account is for another year, a key repeats, an item has no name, or the
+            crops do not add up to the country's crop_total_gep.
+    """
+    if set(country_df['year']) != {int(year)}:
+        raise ValueError('the crop account is for %s, not %d' % (sorted(set(country_df['year'])), int(year)))
+    for df, keys in ((crop_df, ['iso3', 'item_code_fao']), (country_df, ['iso3_r250_label'])):
+        if df.duplicated(keys).any():
+            raise ValueError('the crop account repeats %s' % keys)
+    names = item_names_df[['Item Code', 'Item']].drop_duplicates()
+    names = names.assign(code=pd.to_numeric(names['Item Code'], errors='coerce')).dropna(subset=['code'])
+    names = names[names['code'].isin(crop_df['item_code_fao'])]
+    unnamed = sorted(set(crop_df['item_code_fao']) - set(names['code']))
+    if unnamed or names['code'].duplicated().any():
+        raise ValueError('FAOSTAT items without exactly one name: %s'
+                         % (unnamed or sorted(names.loc[names['code'].duplicated(), 'code'])))
+    country = country_df.set_index('iso3_r250_label')
+    out = pd.DataFrame({'iso3_r250_label': crop_df['iso3'],
+                        'crop': crop_df['item_code_fao'].map(names.set_index('code')['Item']),
+                        'year': int(year),
+                        'crop_rent': crop_df['gross_value_usd'] * crop_df['iso3'].map(country['rental_rate'])})
+    published = country['crop_total_gep'].dropna()
+    rent = out.groupby('iso3_r250_label')['crop_rent'].sum(min_count=1).dropna()
+    both = pd.concat([rent, published], axis=1)
+    apart = both[~np.isclose(both['crop_rent'], both['crop_total_gep'], rtol=1e-9, atol=1e-2)]
+    if len(apart):
+        raise ValueError('crop rents do not add up to the crop account in %s' % apart.index.tolist())
+    return out
+
+
 def agriculture_gep_from_lambda(lambda_df, basis_df):
     """Crop-country agriculture water GEP: coefficient times monetary basis, per source.
 
     Rainfed green water applies to the rainfed basis, irrigated green and blue water to the
-    irrigated basis. Rows missing every coefficient, or both basis sides, leave the frame,
-    which is the author's merge filter. The crop total sums the three components treating a
-    missing component as zero, the author's rowSums(na.rm = TRUE): a crop with production
-    on one side only carries a one-sided total. That construction is the author's and is
-    replicated, not repaired, so blue, green-rainfed and green-irrigated stay separate
-    columns for any later scoping.
+    irrigated basis. Rows missing every coefficient, or both basis sides, leave the frame.
+
+    The author's completeness rule (Code/5 at 45c98a85): a side with no production contributes
+    zero, whatever its coefficient. A coefficient missing on a side with production leaves that
+    component missing, and GEP_total is missing unless all three components are known. A partial
+    total never passes for the crop's water value.
 
     Args:
         lambda_df (pd.DataFrame): one row per CropGBWater_crop and iso3_r250_label carrying
@@ -697,29 +744,48 @@ def agriculture_gep_from_lambda(lambda_df, basis_df):
     df = basis_df.merge(lambda_df, on=keys, how='inner', validate='one_to_one')
     df = df[~df[list(AGRICULTURE_LAMBDA_COLUMNS)].isna().all(axis=1)]
     df = df[~df[['basis_rain', 'basis_irr']].isna().all(axis=1)].copy()
-    df['GEP_gn_rf'] = df['lambda_gn_rf'] * df['basis_rain']
-    df['GEP_gn_ir'] = df['lambda_gn_ir'] * df['basis_irr']
-    df['GEP_bl_irr'] = df['lambda_bl_ir'] * df['basis_irr']
-    df['GEP_total_irr'] = df['lambda_total_ir'] * df['basis_irr']
+
+    def contribution(coefficient, basis):
+        return (df[coefficient] * df[basis]).mask(df[basis] == 0, 0.0)
+
+    df['GEP_gn_rf'] = contribution('lambda_gn_rf', 'basis_rain')
+    df['GEP_gn_ir'] = contribution('lambda_gn_ir', 'basis_irr')
+    df['GEP_bl_irr'] = contribution('lambda_bl_ir', 'basis_irr')
+    df['GEP_total_irr'] = contribution('lambda_total_ir', 'basis_irr')
     if all(c in df.columns for c in AGRICULTURE_VMR_LAMBDA_COLUMNS):
-        df['GEP_gn_rf_vmr'] = df['lambda_gn_rf_vmr'] * df['basis_rain']
-        df['GEP_gn_ir_vmr'] = df['lambda_gn_ir_vmr'] * df['basis_irr']
-    df['GEP_total'] = df[['GEP_gn_rf', 'GEP_gn_ir', 'GEP_bl_irr']].sum(axis=1)
+        df['GEP_gn_rf_vmr'] = contribution('lambda_gn_rf_vmr', 'basis_rain')
+        df['GEP_gn_ir_vmr'] = contribution('lambda_gn_ir_vmr', 'basis_irr')
+    df['GEP_total'] = df[['GEP_gn_rf', 'GEP_gn_ir', 'GEP_bl_irr']].sum(axis=1, min_count=3)
     return df
 
 
 def aggregate_agriculture_gep_to_country(crop_country_df):
     """Country rows from the crop-country frame, with the author's missing rule.
 
-    A country's component sums its crops where any crop carries a value and stays missing
-    where none does (the author's sum_if_any), and n_crop counts the crop rows that
-    survived the merge filters. Grouping is by iso3_r250_label alone; the task layer
-    attaches the country attributes.
+    Every column, the VMR pair included, sums the same crops: those with a GEP_total (the author's
+    Code/5, lines 189-196). A component is missing where no such crop carries it, and a country
+    with no such crop has no row. n_crop counts these crops. Grouping is by iso3_r250_label alone;
+    the task layer attaches the country attributes.
+
+    One departure, for the VMR pair only. Where a side has production but no VMR coefficient for any
+    of it, the author's sum returns zero if another crop has no production on that side. Here the
+    side stays missing. If nothing the country produces has a VMR coefficient, both sides stay
+    missing, because the zero of an absent side says nothing about the rest. World totals do not change.
     """
     value_cols = [c for c in crop_country_df.columns if c.startswith('GEP_')]
-    grouped = crop_country_df.groupby('iso3_r250_label')
+    valued = crop_country_df[crop_country_df['GEP_total'].notna()]
+    grouped = valued.groupby('iso3_r250_label')
     out = grouped[value_cols].sum(min_count=1)
     out['n_crop'] = grouped.size()
+    sides = {'GEP_gn_rf_vmr': 'basis_rain', 'GEP_gn_ir_vmr': 'basis_irr'}
+    if set(sides) <= set(value_cols):
+        produced = pd.DataFrame({c: valued[basis] > 0 for c, basis in sides.items()})
+        countries = valued['iso3_r250_label']
+        known = (produced & valued[list(sides)].notna()).groupby(countries).any()
+        unknown = (produced & valued[list(sides)].isna()).groupby(countries).any()
+        nothing_known = unknown.any(axis=1) & ~known.any(axis=1)
+        for column in sides:
+            out[column] = out[column].mask((unknown[column] & ~known[column]) | nothing_known)
     return out.reset_index()
 
 

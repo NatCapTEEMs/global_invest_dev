@@ -7,7 +7,7 @@ format:
 ---
 
 Rainfall pattern regulation values the part of the crop rent attributed to vegetation-derived
-moisture: Shunkei's VMR coefficients applied to the 2019 commercial crop-provision values in the
+moisture: Shunkei's VMR coefficients applied to the crop account's 2019 crop rent in the
 water_supply run, and reported AT THE RECEIVING COUNTRY, the agreed paper approach. The base
 year is 2019.
 
@@ -32,9 +32,9 @@ agricultural water, not a measured rent.
 
 ## Price
 
-The basis is the account's 2019 commercial crop-provision value, the crop rent (FAOSTAT gross
-production value times CWoN's cropland rental rate), split into rainfed and irrigated parts by
-SPAM's production shares. It is not gross crop output. The water_supply run computes the two
+The basis is the account's agreed 2019 total crop rent: commercial and subsistence together, with
+the CWoN rental rate applied once. It is split into rainfed and irrigated parts by SPAM's
+production shares. It is not gross crop output. The water_supply run computes the two
 components, `lambda_gn_rf_vmr` times the rainfed basis and `lambda_gn_ir_vmr` times the
 irrigated basis, and publishes them by receiving country as `water_use_rainfed_vmr_gep` and
 `water_use_irrigated_vmr_gep`.
@@ -53,11 +53,18 @@ a country missing both staying missing. It does not use the WAM2layers matrix.
 ## Coverage
 
 The published table is one row for each of the account's 250 countries, base year 2019, in
-constant 2019 USD. Of the 250, 158 carry a value and 92 are missing, kept as missing rather
-than zero. The VMR pair is a subset of the agricultural water coverage (164), because six of
-its countries (BHS, CYP, JAM, MLT, PRI, TTO) carry lambda components with no VMR observation.
-A zero means the computation returned zero, and a missing row means the data to compute one is
-absent. The headline equals the water table's two VMR columns summed per country, to within
+constant 2019 USD. Of the 250, 159 carry a value and 91 are missing, kept as missing rather
+than zero. Agricultural water covers 170. The other 11 (ATG, BHS, BRB, CYP, DMA, GRD, JAM, KNA,
+LCA, MLT, TTO) have a water value but no VMR coefficient for anything they produce, so their
+rainfall value is unknown. A zero means the computation returned zero, and a missing value means
+the data to compute one is absent.
+
+The VMR columns sum the same crops as agricultural water. A crop without every water coefficient
+that its production needs is left out of both (see the water supply method note). A crop with a
+water value but no VMR coefficient adds nothing to the rainfall value, so the headline can be too
+low. In Ireland and Taiwan the irrigated part is unknown and the headline is the rainfed part.
+
+The headline equals the water table's two VMR columns summed per country, to within
 $1.2e-7 per country, with identical missing values.
 
 ## Source-side diagnostic (WAM2layers), not the headline
@@ -110,12 +117,12 @@ the SPAM-split crop basis, summed at the receiving country, reported as an inter
 contribution and never added, with transboundary attribution out of scope.
 
 Shunkei, who owns the shared pipeline, settled two earlier questions on 28 October 2026. The
-intended monetary base is commercial crop-provision value, and only FAOSTAT's Wheat and Millet
-items are divided among several crop categories, with no other group allocation. The account
-also removes FAOSTAT's group totals. His revised code is not yet published (his repository's
-main is still `e229f881`), so the library matches his stated intended method, and the revised
-code itself has not been checked.
+intended monetary base is crop-provision value, not gross output, and only FAOSTAT's Wheat and
+Millet items are divided among several crop categories, with no other group allocation. The
+account also removes FAOSTAT's group totals. The current author code has the rule for missing
+coefficients that the library follows. It names a commercial crop value as its base. The library
+uses the agreed 2019 total crop rent.
 
-What remains specific to rainfall is the write-up's wording. It still calls the crop input the
-gross farm-gate production value and describes SPAM allocation of crop groups, so its authors
-need to confirm the commercial crop-provision base and bring the text into line.
+What remains specific to rainfall is the wording of the shared write-up. It still calls the crop
+input the gross farm-gate production value and describes SPAM allocation of crop groups. It needs
+to be aligned with the agreed 2019 total crop rent and with the allocation of Wheat and Millet only.
