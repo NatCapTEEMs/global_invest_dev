@@ -994,3 +994,242 @@ def agricultural_ppp_factors(df_area_value, df_value_of_production, df_income, y
               out['ppp_factor_source'].str.startswith('regional').sum(),
               (out['ppp_factor_source'] == 'global median').sum()))
     return out.drop_duplicates('Country')
+
+
+# =================================================================================================
+# The crop accounts: total, commercial and subsistence.
+#
+# The crop authors' November 2026 write-up, with the price details of their code
+# (github.com/martaszk/gep_own_consumption at a07911e). Total is production x price x rental rate over every crop.
+# Subsistence is the part grown on farms under 2 ha and eaten by the household, out of FAOSTAT's
+# reported crop value where there is one.
+# Commercial is what is left, so the two parts add up to the total and neither is counted twice.
+#
+# Two price choices set it apart from `value_at_production_times_price`: a country price far above
+# the crop's world median is replaced by that median (CWoN's rule), and a missing price takes the
+# production-weighted median of the subregion, region or world instead of the plain one.
+# =================================================================================================
+
+CROP_YEAR_KEYS = ['iso3', 'item_code_fao', 'year']
+# FAOSTAT element codes of the producer price.
+PRODUCER_PRICE_USD = 5532
+PRODUCER_PRICE_SLC = 5531
+# FAOSTAT Value of Production: all crops together, gross production value in current thousand USD.
+ALL_CROPS_ITEM = 2041
+CURRENT_USD_VALUE = 57
+# FAOSTAT's China is the mainland, Hong Kong, Macao and Taiwan together, and each is also an area of its own.
+CHINA_AGGREGATE_M49 = 159
+
+
+def un_regions(df_iso, overrides):
+    """The UN region and subregion per ISO3, the intermediate region (Eastern Africa) where there is one.
+
+    Args:
+        df_iso (pd.DataFrame): the ISO 3166 table with alpha-3, region, sub-region and intermediate-region.
+        overrides (dict): ISO3 -> [subregion, region] where the table gives none (Taiwan).
+
+    Returns:
+        pd.DataFrame: iso3, subregion and region.
+    """
+    df = pd.DataFrame({'iso3': df_iso['alpha-3'],
+                       'subregion': df_iso['intermediate-region'].fillna(df_iso['sub-region']),
+                       'region': df_iso['region']})
+    for iso3, (subregion, region) in overrides.items():
+        df.loc[df['iso3'] == iso3, ['subregion', 'region']] = [subregion, region]
+    return df
+
+
+def interpolated_percentile(values, percentile):
+    """The percentile as Stata's _pctile computes it, which is what CWoN's outlier rule uses."""
+    values = np.sort(np.asarray(values, dtype=float))
+    values = values[~np.isnan(values)]
+    if len(values) == 0:
+        return np.nan
+    position = len(values) * percentile / 100
+    index = int(np.floor(position))
+    if position > index or index == 0:
+        return values[min(index, len(values) - 1)]
+    return (values[index - 1] + values[min(index, len(values) - 1)]) / 2
+
+
+def faostat_rows_by_iso3(df_raw, iso3_by_m49):
+    """FAOSTAT rows with their ISO3, a dissolved state's on its successor. Areas that are no country are dropped.
+
+    The China aggregate goes first. The successor map puts it on the mainland's code, where it would
+    stand beside the mainland's own row.
+    """
+    m49 = df_raw['Area Code (M49)'].astype(str).str.replace("'", '', regex=False).astype(int)
+    df = utilities.normalize_m49_codes(df_raw[m49 != CHINA_AGGREGATE_M49], 'Area Code (M49)')
+    df['iso3'] = df['Area Code (M49)'].map(iso3_by_m49)
+    return df.dropna(subset=['iso3'])
+
+
+def check_one_row_per_key(df, keys, what):
+    """Raise where two rows share a key, naming the first. Neither their sum nor their mean is a source value."""
+    duplicated = df[df.duplicated(keys, keep=False)]
+    if len(duplicated):
+        raise ValueError('%d rows of %s share a key, the first at %s. Say which FAOSTAT area to keep.' % (
+            len(duplicated), what, duplicated.iloc[0][keys].to_dict()))
+
+
+def own_country_prices(df_prices_raw, df_fx, iso3_by_m49, iqr_multiplier, usd_copy_fx_tolerance):
+    """Each country's own producer price in USD per tonne, with outliers set to the world median.
+
+    The USD price FAOSTAT reports comes first, then its SLC price at the World Bank's Atlas exchange
+    rate. A USD price equal to the SLC price while the two currencies are not at par is a copy and is
+    not used. A price at or above the crop and year's median plus `iqr_multiplier` interquartile
+    ranges is replaced by that median. A dissolved state's prices go to its successor.
+
+    Args:
+        df_prices_raw (pd.DataFrame): the FAOSTAT producer-price bulk, normalized layout.
+        df_fx (pd.DataFrame): iso3, year and lcu_per_usd.
+        iso3_by_m49 (dict): M49 code -> ISO3.
+        iqr_multiplier (float): CWoN uses 1.5.
+        usd_copy_fx_tolerance (float): how far from 1 the exchange rate may be for equal USD and SLC
+            prices to be believed.
+
+    Returns:
+        pd.DataFrame: CROP_YEAR_KEYS, price and price_source, priced rows only.
+
+    Raises:
+        ValueError: if a country has two prices for one crop, year and currency.
+    """
+    df = df_prices_raw[(df_prices_raw['Months'] == 'Annual value') & df_prices_raw['Value'].notna()
+                       & df_prices_raw['Element Code'].isin([PRODUCER_PRICE_USD, PRODUCER_PRICE_SLC])]
+    df = faostat_rows_by_iso3(df, iso3_by_m49).rename(columns={'Item Code': 'item_code_fao', 'Year': 'year'})
+    keys = CROP_YEAR_KEYS + ['Element Code']
+    check_one_row_per_key(df, keys, 'the producer prices')
+    df = df.set_index(keys)['Value'].unstack('Element Code').reindex(columns=[PRODUCER_PRICE_USD, PRODUCER_PRICE_SLC])
+    df = df.where(df > 0).reset_index().merge(df_fx, on=['iso3', 'year'], how='left')
+    copy = np.isclose(df[PRODUCER_PRICE_USD], df[PRODUCER_PRICE_SLC], rtol=1e-9) & (
+        (df['lcu_per_usd'] - 1).abs() > usd_copy_fx_tolerance)
+    usd = df[PRODUCER_PRICE_USD].mask(copy)
+    df['price'] = usd.fillna(df[PRODUCER_PRICE_SLC] / df['lcu_per_usd'])
+    df['price_source'] = np.where(usd.notna(), 'country', 'country_slc')
+    df = df.dropna(subset=['price'])[CROP_YEAR_KEYS + ['price', 'price_source']]
+    grouped = df.groupby(['item_code_fao', 'year'])['price']
+    median, lower, upper = (grouped.transform(interpolated_percentile, q) for q in (50, 25, 75))
+    df['price'] = df['price'].mask(df['price'] >= median + iqr_multiplier * (upper - lower), median)
+    return df
+
+
+def fill_country_price_gaps(df_own, substitutes, year):
+    """The year's country prices, gaps filled from a related crop and then from neighbouring years.
+
+    Args:
+        df_own (pd.DataFrame): own_country_prices' output, every year.
+        substitutes (dict): item code -> item codes whose mean price it takes when it has none.
+        year (int): the year wanted.
+
+    Returns:
+        pd.DataFrame: one row per iso3 and item_code_fao with price and price_source.
+    """
+    wide = df_own.pivot(index=['iso3', 'item_code_fao'], columns='year', values='price')
+    source = df_own[df_own['year'] == year].set_index(['iso3', 'item_code_fao'])['price_source']
+    for item, related in substitutes.items():
+        mean = wide[wide.index.isin([int(i) for i in related], level='item_code_fao')].groupby('iso3').mean()
+        mean.index = pd.MultiIndex.from_product([mean.index, [int(item)]], names=wide.index.names)
+        before = wide.reindex(wide.index.union(mean.index))
+        wide = before.fillna(mean)
+        taken = wide.index[before[year].isna() & wide[year].notna()]
+        source = pd.concat([source, pd.Series('country_related_crop', index=taken)])
+    filled = wide.reindex(columns=range(wide.columns.min(), wide.columns.max() + 1)).interpolate(
+        axis=1, method='index', limit_area='inside')[year].dropna()
+    out = filled.rename('price').to_frame()
+    out['price_source'] = source.reindex(out.index).fillna('country_interpolated')
+    return out.reset_index()
+
+
+def weighted_median_by(df, by, value, weight):
+    """The smallest value in each group at which the running weight reaches half the group's."""
+    rows = df[df[value].notna() & (df[weight] > 0)].sort_values(by + [value])
+    grouped = rows.groupby(by)[weight]
+    half = rows[grouped.cumsum() >= grouped.transform('sum') / 2]
+    return half.groupby(by)[value].first()
+
+
+def value_crops_at_weighted_prices(df_production, df_own, df_country_prices, df_regions, year):
+    """The year's gross value per country and crop, production x price.
+
+    A pair without a country price takes the production-weighted median of its subregion, then its
+    region, then the world. Only prices observed in that year are donors, so a filled price never
+    prices another country.
+
+    Args:
+        df_production (pd.DataFrame): CROP_YEAR_KEYS and total_production_tonnes, the crops valued.
+        df_own (pd.DataFrame): own_country_prices' output, the donors.
+        df_country_prices (pd.DataFrame): fill_country_price_gaps' output.
+        df_regions (pd.DataFrame): iso3, subregion and region.
+        year (int): the year to value.
+
+    Returns:
+        pd.DataFrame: iso3, item_code_fao, total_production_tonnes, price, price_source and
+        gross_value_usd. A pair nothing prices keeps its row with a missing value.
+    """
+    df = df_production[(df_production['year'] == year) & (df_production['total_production_tonnes'] > 0)]
+    df = df[['iso3', 'item_code_fao', 'total_production_tonnes']].merge(df_regions, on='iso3', how='left')
+    donors = df.merge(df_own.loc[df_own['year'] == year, ['iso3', 'item_code_fao', 'price']],
+                      on=['iso3', 'item_code_fao'])
+    df = df.merge(df_country_prices, on=['iso3', 'item_code_fao'], how='left')
+    for level, by in (('subregion', ['subregion', 'item_code_fao']), ('region', ['region', 'item_code_fao']),
+                      ('world', ['item_code_fao'])):
+        median = weighted_median_by(donors, by, 'price', 'total_production_tonnes').rename('level_price')
+        df = df.merge(median, left_on=by, right_index=True, how='left')
+        take = df['price'].isna() & df['level_price'].notna()
+        df.loc[take, 'price_source'] = level
+        df['price'] = df['price'].fillna(df.pop('level_price'))
+    df['gross_value_usd'] = df['total_production_tonnes'] * df['price']
+    return df.drop(columns=['subregion', 'region'])
+
+
+def reported_crop_value(df_value_raw, iso3_by_m49, year):
+    """FAOSTAT's own value of all crops per country in the year, in USD, indexed by ISO3.
+
+    Args:
+        df_value_raw (pd.DataFrame): the FAOSTAT Value of Production bulk, wide layout.
+        iso3_by_m49 (dict): M49 code -> ISO3.
+        year (int): the year wanted.
+
+    Returns:
+        pd.Series: the reported values. A country FAOSTAT gives none, or zero, is absent.
+
+    Raises:
+        ValueError: if a country has two values.
+    """
+    column = 'Y%d' % year
+    df = df_value_raw[(df_value_raw['Item Code'] == ALL_CROPS_ITEM) & (df_value_raw['Element Code'] == CURRENT_USD_VALUE)
+                      & (df_value_raw[column] > 0)]
+    df = faostat_rows_by_iso3(df, iso3_by_m49)
+    check_one_row_per_key(df, ['iso3'], 'the reported crop values')
+    return df.set_index('iso3')[column] * utilities.FAOSTAT_THOUSAND_USD
+
+
+def total_commercial_and_subsistence(df_crop_values, rental_rates, df_shares, reported_values=None):
+    """The three crop accounts per country, at one rental rate.
+
+    Args:
+        df_crop_values (pd.DataFrame): value_crops_at_weighted_prices' output.
+        rental_rates (pd.Series): the year's CWoN cropland rental rate, indexed by ISO3.
+        df_shares (pd.DataFrame): iso3_r250_label, smallholder_share_pct (share of crop value from farms
+            under 2 ha) and own_share_pct (share of that the household eats). Only the countries in
+            the subsistence scope have a row.
+        reported_values (pd.Series): reported_crop_value's output. Given, subsistence starts from it and
+            uses the total's gross value only where it has none. Left out, both use the total's.
+
+    Returns:
+        pd.DataFrame: one row per country with a rental rate. Outside the subsistence scope the
+        subsistence column is missing and commercial equals total.
+    """
+    gross = df_crop_values.groupby('iso3')['gross_value_usd'].sum(min_count=1)
+    df = gross.rename_axis('iso3_r250_label').reset_index()
+    df['rental_rate'] = df['iso3_r250_label'].map(rental_rates)
+    df = df.dropna(subset=['gross_value_usd', 'rental_rate']).merge(
+        df_shares, on='iso3_r250_label', how='left', validate='1:1')
+    subsistence_base = df['gross_value_usd']
+    if reported_values is not None:
+        subsistence_base = df['iso3_r250_label'].map(reported_values).fillna(subsistence_base)
+    df['crop_total_gep'] = df['gross_value_usd'] * df['rental_rate']
+    df['crop_subsistence_gep'] = (subsistence_base * df['rental_rate'] * df['smallholder_share_pct'] / 100
+                                  * df['own_share_pct'] / 100)
+    df['crop_commercial_gep'] = df['crop_total_gep'] - df['crop_subsistence_gep'].fillna(0)
+    return df

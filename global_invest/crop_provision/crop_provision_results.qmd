@@ -48,175 +48,97 @@ p.execute()
 ```
 
 
-
-
-
 ```{python}
 #| output: false
 
 from global_invest import utilities
 
-### DISPLAY SETUP CODE: Based on the results in the prior cells, make the objectgs that will actually get displayed, like smol csvs or gpkg-as-pngs
+### DISPLAY SETUP CODE: the tables and the map shown below, also saved beside the page
 
+import matplotlib as mpl
 import matplotlib.pyplot as plt
-import pandas as pd
-import os
-import hazelbean as hb
-from global_invest.crop_provision import crop_provision_functions
-from global_invest.crop_provision import crop_provision_tasks
+from IPython.display import HTML, Image, display
 
-pd.set_option('display.float_format', '{:,.2f}'.format)
-pd.set_option('display.max_rows', 1000)  # Set max rows to display
-from IPython.display import Image, display
-# pd.set_option('styler.render.index', False)
+COLUMN_NAMES = {'crop_total_gep': 'Total, 2019 USD', 'crop_commercial_gep': 'Commercial, 2019 USD',
+                'crop_subsistence_gep': 'Subsistence, 2019 USD', 'income_grp': 'Income group', 'region_un': 'Region',
+                'continent': 'Continent', 'subregion': 'Subregion', 'iso3_r250_label': 'ISO3', 'iso3_r250_name': 'Country'}
 
-# Service label for this QMD
-service_label = 'crop_provision'
 
-# Load the results
-for k, v in p.results[service_label].items():
-    # Load the results DataFrame
-    df = hb.df_read(v)
+def show(table):
+    """The table with readable headers, no row numbers, and a blank cell where there is no value."""
+    display(HTML(table.rename(columns=COLUMN_NAMES).to_html(index=False, na_rep='', float_format='{:,.2f}'.format)))
 
-    setattr(p, k, df)
 
-    # SERVICE-SPECIFIC CODE CUSTOMIZATION GOES HERE: Put whatever you think should be displayed
-    # E.g., generate manuscript-ready tables, calculate total values for inline text, make plot pngs, etc
-    if k == 'gep_by_country_base_year':
-        total_agricultural_value = df['crop_provision_gep'].sum()
-        p.gep_by_country_base_year_table = df[['iso3_r250_name', 'crop_provision_gep']]
+columns = ['crop_total_gep', 'crop_commercial_gep', 'crop_subsistence_gep']
+df = hb.df_read(p.results['crop_provision']['gep_by_country_base_year'])
+totals = df[columns].sum()
+counts = df[columns].notna().sum()
+basis_text = {
+    'reported_first': "FAOSTAT's reported crop value, and production times price where FAOSTAT reports none",
+    'production_x_price': "production times price in every country, the basis of the GEP results sheet and not of the authors' write-up",
+}[p.crop_accounts_subsistence_value_basis]
 
-        # Group by useful aggregation columns explicitly and assign each as an attribute to p
-        if 'income_grp' in df.columns:
-            p.gep_by_income_grp_base_year_table = df.groupby('income_grp', as_index=False)['crop_provision_gep'].sum()
-            p.gep_by_income_grp_base_year_table = p.gep_by_income_grp_base_year_table[['income_grp', 'crop_provision_gep']]
-        if 'region_un' in df.columns:
-            p.gep_by_region_un_base_year_table = df.groupby('region_un', as_index=False)['crop_provision_gep'].sum()
-            p.gep_by_region_un_base_year_table = p.gep_by_region_un_base_year_table[['region_un', 'crop_provision_gep']]
-        if 'continent' in df.columns:
-            p.gep_by_continent_base_year_table = df.groupby('continent', as_index=False)['crop_provision_gep'].sum()
-            p.gep_by_continent_base_year_table = p.gep_by_continent_base_year_table[['continent', 'crop_provision_gep']]
-        if 'subregion' in df.columns:
-            p.gep_by_subregion_base_year_table = df.groupby('subregion', as_index=False)['crop_provision_gep'].sum()
+country_table = df[['iso3_r250_label', 'iso3_r250_name'] + columns]
+group_tables = {name: df.groupby(name, as_index=False)[columns].sum(min_count=1)
+                for name in ('income_grp', 'region_un', 'continent', 'subregion')}
+hb.df_write(country_table, os.path.join(utilities.report_dir(), 'gep_by_country_base_year_table.csv'))
+for name, table in group_tables.items():
+    hb.df_write(table, os.path.join(utilities.report_dir(), 'gep_by_%s_base_year_table.csv' % name))
 
-            # p.gep_by_subregion_base_year_table = p.gep_by_country_base_year_table[['subregion', 'crop_provision_gep']]
-        
-        # Save each plot table as a CSV in the current directory
-        hb.df_write(p.gep_by_country_base_year_table, os.path.join(utilities.report_dir(), 'gep_by_country_base_year_table.csv'))
-        hb.df_write(p.gep_by_income_grp_base_year_table, os.path.join(utilities.report_dir(), 'gep_by_income_grp_base_year_table.csv'))
-        hb.df_write(p.gep_by_region_un_base_year_table, os.path.join(utilities.report_dir(), 'gep_by_region_un_base_year_table.csv'))
-        hb.df_write(p.gep_by_continent_base_year_table, os.path.join(utilities.report_dir(), 'gep_by_continent_base_year_table.csv'))
-        hb.df_write(p.gep_by_subregion_base_year_table, os.path.join(utilities.report_dir(), 'gep_by_subregion_base_year_table.csv'))
-
-        # Using the gpkg in gep_calculation, plot the GEP by country on a map
-
-        import numpy as np
-        import matplotlib as mpl
-
-        gpkg_path = p.results[service_label]['gep_by_country_base_year'].replace('.csv', '.gpkg')
-        gdf = hb.read_vector(gpkg_path)
-        gdf = gdf[['iso3_r250_id', 'iso3_r250_name', 'crop_provision_gep', 'geometry']]  # Keep only relevant columns
-
-        # Add country borders for clarity
-        borders = gdf.copy()
-        borders['geometry'] = borders['geometry'].boundary
-
-        # Set up log normalization for color mapping
-        norm = mpl.colors.LogNorm(vmin=gdf['crop_provision_gep'][gdf['crop_provision_gep'] > 0].min(), vmax=gdf['crop_provision_gep'].max())
-
-        fig, ax = plt.subplots(figsize=(15, 10))
-        gdf.plot(column='crop_provision_gep', cmap='OrRd', legend=False, norm=norm, ax=ax)
-        borders.plot(ax=ax, color='black', linewidth=0.5)
-
-        # Add colorbar with actual values
-        sm = plt.cm.ScalarMappable(cmap='OrRd', norm=norm)
-        sm._A = []
-        cbar = fig.colorbar(sm, ax=ax, orientation='vertical', fraction=0.03, pad=0.02)
-        cbar.set_label("Gross Ecosystem Product (GEP) in Base Year")
-        cbar.ax.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, _: f'{int(x):,}'))
-
-        ax.set_title('GEP by Country in Base Year')
-        ax.set_axis_off()  # Hide the axis
-        plt.savefig(os.path.join(utilities.report_dir(), 'gep_by_country_base_year_map.png'), bbox_inches='tight', dpi=300)
-        plt.close()
-
-    
-
-    if k == 'gep_by_year':
-        p.gep_by_year_table = df[['year', 'crop_provision_gep']]
-        # Drop values that are zero
-        p.gep_by_year_table = p.gep_by_year_table[p.gep_by_year_table['crop_provision_gep'] > 0]
-        hb.df_write(p.gep_by_year_table, os.path.join(utilities.report_dir(), 'gep_by_year_table.csv'))
-
-        # Also make a basic line graph as a png
-        plt.figure(figsize=(10, 6))
-        plt.plot(p.gep_by_year_table['year'], p.gep_by_year_table['crop_provision_gep'], marker='o')
-        plt.title('GEP by Year')  
-        plt.xlabel('Year')
-        plt.ylabel('Gross Ecosystem Product (GEP)')
-        plt.grid(True)
-        plt.savefig(os.path.join(utilities.report_dir(), 'gep_by_year_plot.png'), dpi=300)
-        plt.close()
-
+# Map only: the simplified r264 boundaries, each sub-region carrying its country's value.
+gdf = hb.read_vector(p.get_path('cartographic', 'ee', 'ee_r264_simplified300sec.gpkg'))[['ee_r264_id', 'geometry']]
+gdf = gdf.merge(p.df_countries[['ee_r264_id', 'iso3_r250_label']], on='ee_r264_id', how='left')
+gdf = gdf.merge(df[['iso3_r250_label', 'crop_total_gep']], on='iso3_r250_label', how='left')
+norm = mpl.colors.LogNorm(vmin=df['crop_total_gep'].min(), vmax=df['crop_total_gep'].max())
+fig, ax = plt.subplots(figsize=(15, 10))
+gdf.plot(column='crop_total_gep', cmap='OrRd', norm=norm, ax=ax, edgecolor='black', linewidth=0.3,
+         missing_kwds={'color': 'lightgrey'})
+fig.colorbar(mpl.cm.ScalarMappable(cmap='OrRd', norm=norm), ax=ax, fraction=0.03, pad=0.02, label='2019 USD, log scale')
+ax.set_title('Total crop provision by country, 2019 (grey: no value)')
+ax.set_axis_off()  # Hide the axis
+plt.savefig(os.path.join(utilities.report_dir(), 'gep_by_country_base_year_map.png'), bbox_inches='tight', dpi=200)
+plt.close()
 ```
 
-Crop production is valued at FAOSTAT production times the USD producer price, times the land rental rate, giving $`{python} f"{total_agricultural_value:,.2f}"` in the base year. The tables below aggregate that by income group, region and continent, and end with the per-country table the account reads.
+Total crop provision is 2019 production times the producer price times the cropland rental rate. Subsistence is the part grown on farms under 2 ha and eaten by the household. Commercial is the total less subsistence. **Add either the total or its two parts to GEP, never all three.**
 
-## GEP by Country in Base Year, mapped
+```{python}
+show(pd.DataFrame({'Account': ['Total', 'Commercial', 'Subsistence'], '2019 USD': totals.to_numpy(),
+                   'Countries with a value': counts.to_numpy()}))
+```
+
+Subsistence starts from `{python} basis_text`. It covers low and lower-middle-income countries only. An empty cell means no value, not zero.
+
+## Total crop provision by country, mapped
 
 ```{python}
 display(Image(os.path.join(utilities.report_dir(), 'gep_by_country_base_year_map.png')))
 ```
 
-## GEP by Income Group in Base Year
-```{python}
-# Display the GEP by income group table   
-display(p.gep_by_income_grp_base_year_table)
-```
-## GEP by Region in Base Year
-```{python}
-# Display the GEP by income group table   
-display(p.gep_by_region_un_base_year_table)
-```
-## GEP by Continent in Base Year
-```{python}
-# Display the GEP by income group table   
-display(p.gep_by_continent_base_year_table)
-```
-## GEP by Subregion in Base Year
-```{python}
-# Display the GEP by income group table   
-display(p.gep_by_subregion_base_year_table)
-```
-## GEP  Over Time
-```{python}
+## By income group
 
-display(Image(os.path.join(utilities.report_dir(), 'gep_by_year_plot.png')))
+These are the country list's own groups. Subsistence is scoped on the World Bank's 2019 groups, so Algeria, Angola, Palestine and Tunisia have a subsistence value and appear in higher groups below.
 
-# Display the GEP by income group table   
-display(p.gep_by_year_table)
+```{python}
+show(group_tables['income_grp'])
 ```
 
-
-## GEP by Country in Base Year
+## By region
 ```{python}
-display(p.gep_by_country_base_year_table)
+show(group_tables['region_un'])
 ```
 
-## Subsistence Crop Provision
-
+## By continent
 ```{python}
-#| output: false
-
-df_subsistence = hb.df_read(p.crop_subsistence_gep_path)
-total_subsistence_value = df_subsistence['crop_subsistence_gep'].sum()
-n_subsistence = int(df_subsistence['crop_subsistence_gep'].notna().sum())
+show(group_tables['continent'])
 ```
 
-A separate service: the crops smallholder households grow and eat themselves, at the CWoN land rental rate, converted from international dollars by an agricultural PPP factor. It totals $`{python} f"{total_subsistence_value:,.0f}"` over `{python} f"{n_subsistence}"` countries in 2019 US dollars and is not added to the commercial figure. Beside it are the authors' own arithmetic and the same chain with its units corrected.
-
+## By subregion
 ```{python}
-df_subsistence.loc[df_subsistence['crop_subsistence_gep'].notna(),
-                   ['iso3_r250_name', 'crop_subsistence_gep', 'own_con_source',
-                    'crop_subsistence_gep_units_only', 'crop_subsistence_gep_reference']]
+show(group_tables['subregion'])
+```
+
+## By country
+```{python}
+show(country_table)
 ```

@@ -22,9 +22,12 @@ This is a final product that enters the economy via the agricultural sector. Fur
 
 ## Data and Methods
 
-This section describes the implemented commercial crop account. The separate subsistence
-calculation is not included in the formula below. It is described under "Subsistence crop
-provision" at the end of this note.
+The method of the GEP paper is in the last section, "Total, commercial and subsistence on the
+authors' current method". This section and "Subsistence crop provision" describe the library's earlier
+basis. Its per-crop table is kept because erosion and agricultural water supply read it.
+
+This section's account values every crop, what households eat included, so it is a total although its
+table is labelled commercial. The earlier subsistence calculation is not part of the formula below.
 
 For country $c$, retained crop item $k$ and year $t$, the account calculates
 
@@ -253,3 +256,67 @@ be checked against the authors' stated method (open question 21):
 - The gap filling imputes the own-consumption share rather than regressing the level on
   cropland, the largest factor in the level itself.
 - The PPP step converts international dollars, which the authors use as US dollars.
+
+## Total, commercial and subsistence on the authors' current method
+
+The task `crop_accounts` follows the authors' write-up, `Crop_Provision.docx` of 17 November 2026, and takes the
+details the write-up leaves out from their code, `gep_own_consumption` at `a07911e`. It writes
+`crop_accounts_by_country.csv`.
+
+It is the service's published account: the default run, the results page and the registered results use it. It reads
+four files that are not in base data, the authors' FAOSTAT price and value downloads, the World Bank exchange rates
+and the authors' 2019 subsistence shares. A project supplies them in its `input/` folder, under the paths in
+`es_parameters.csv`, or points those parameters at equivalent files. A run without them stops and names what is
+missing. It does not fall back to the earlier account.
+
+### Calculation
+
+$$
+\text{Total}_c = \rho_c \sum_k Q_{c,k}\,P_{c,k}, \qquad
+\text{Subsistence}_c = \rho_c\,V_c\,a_c\,o_c, \qquad
+\text{Commercial}_c = \text{Total}_c - \text{Subsistence}_c .
+$$
+
+$Q$ is 2019 FAOSTAT production, $P$ the producer price in USD per tonne, $\rho$ CWoN's 2019 cropland rental
+rate, $a$ the share of crop value from farms under 2 ha and $o$ the share of that the household eats. FAOSTAT
+production includes what households eat, so subsistence is a part of the total and is taken out of it once.
+
+$V$ is the value of crop production FAOSTAT reports, in current US dollars, and $\sum_k Q_{c,k}\,P_{c,k}$ where it
+reports none. The total always uses production times price. Where $V$ is the reported value, commercial therefore also
+absorbs the gap between FAOSTAT's value and production times price. No country's subsistence exceeds its total.
+
+Prices come from the country's own USD price, its local-currency price at the World Bank's Atlas exchange rate, a
+related crop, its own neighbouring years, then the production-weighted median of the subregion, region and
+world. A country price at or above the crop's world median plus 1.5 interquartile ranges is replaced by the
+median, as CWoN does. The write-up does not mention the related-crop and neighbouring-year steps, which come from
+the code. The first account above uses a plain median and other price filters, which is why its
+total is \$739.79bn and this one's is \$654.76bn.
+
+The shares $a$ and $o$ are the authors' own 2019 output, read as an input. The library does not recompute them
+from the farm surveys.
+
+### Coverage
+
+194 countries carry a total and a commercial value and 79 a subsistence value. Missing is missing, and there are
+no zeros. Subsistence covers the World Bank's low and lower-middle-income countries of 2019, so China, an
+upper-middle-income country, has none and its commercial value equals its total.
+
+### Values and the results sheet
+
+The results sheet does not follow the write-up on $V$. The code behind it uses production times price for every country,
+and so does the sheet. `crop_accounts_subsistence_value_basis` is `reported_first`, the write-up's rule.
+`production_x_price` is kept only to reproduce the sheet.
+
+| Basis of $V$ | FAOSTAT files | Total | Commercial | Subsistence |
+|---|---|---|---|---|
+| Write-up | the authors' | \$654.76bn | \$629.48bn | \$25.28bn |
+| Write-up | base data | \$654.76bn | \$629.07bn | \$25.68bn |
+| Results sheet | the authors' | \$654.76bn | \$624.63bn | \$30.13bn |
+
+The first row is the published account. The second differs because the value file in base data is an older FAOSTAT
+download.
+
+On the sheet's basis and the authors' files the task equals their code in all 194 and 79 countries. On base data it
+differs in one, Egypt, by \$12,449 in \$11.8bn, because FAOSTAT revised a 2022 Zimbabwe soya bean price. The sheet
+stores China as 241,669,000,000 where the code gives 241,668,514,909, so the sheet's own number is rounded. Matching the
+authors' code shows fidelity to it and not that the method is right.
