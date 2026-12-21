@@ -14,6 +14,8 @@ terrestrial_carbon,total_carbon_density_path,global_invest/terrestrial_carbon/sp
 terrestrial_carbon,spawn_raw_input_path,terrestrial_carbon/spawn_2020
 terrestrial_carbon,carbon_density_lookup_lulc_path,lulc/esa/lulc_esa_2010.tif
 terrestrial_carbon,carbon_density_lookup_lulc_source,"ESA CCI land cover for 2010, the year of the Spawn et al. (2020) biomass map, so the density lookup pairs 2010 biomass with 2010 classes (the authors' write-up of 28 Oct 2026, confirmed by Yanxu 1 Nov 2026, and develop_yanxu ef89219 run_terrestrial_carbon.py base_year_lulc_path). The lookup is applied to the base-year map, gep_lulc_input_path (2019)."
+terrestrial_carbon,land_carbon_price_usd_per_mg_c,13.19
+terrestrial_carbon,land_carbon_price_source,"the 2019 rental price the write-up states and the authors' code applies (develop_yanxu ef89219): the rental scc r2% series value for 2019, 13.185088586933462, rounded to cents. A blank price values with the series at full precision."
 pollination,region_boundary_path,gtap_invest/region_boundaries/ee_r50_aez18_correspondence.gpkg
 pollination,pollination_zone_labels_path,gtap_invest/region_boundaries/ee_r50_aez18_correspondence.csv
 pollination,pollination_shock_acts,"[""V_F"", ""OSD""]"

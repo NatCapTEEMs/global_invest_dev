@@ -182,6 +182,17 @@ def gep_preprocess(p):
     return True
 
 
+def _price_table(p):
+    """The price both valuations use: the stated price in es_parameters, else the price series.
+
+    The parameter carries no terrestrial_carbon_ prefix, like carbon_density_lookup_lulc_path, so
+    it stays out of the carbon-shock reuse signature: a shock is a ratio and has no price.
+    """
+    return tcf.base_year_price_table(
+        pd.read_excel(p.gep_price_input_path), p.gep_price_convention, p.gep_base_year,
+        stated_price=getattr(p, 'land_carbon_price_usd_per_mg_c', None))
+
+
 def gep_calculation(p):
     """GEP valuation for terrestrial carbon: the r264 carbon quantity priced at the base-year
     carbon price and collapsed to one row per country."""
@@ -195,7 +206,7 @@ def gep_calculation(p):
     if not p.run_this:
         return p
     df_regions = hb.df_read(p.carbon_by_region_base_year_path)
-    df_price = pd.read_excel(p.gep_price_input_path)[[p.gep_price_convention, 'year']]
+    df_price = _price_table(p)
     df_gep = tcf.collapse_regions_to_countries(df_regions, df_price, p.gep_price_convention)
     # Every country keeps a row. One whose regions hold no valid cell (all of it in carbon zone 0, say)
     # has no region row, so it is added here with quantity and value blank: missing, never 0. A
@@ -501,6 +512,7 @@ def terrestrial_carbon_scc_valuation(p):
         extra_settings=dict(scenarios=list(scenarios), anchors=list(anchor_years),
                             base_year=base_year, base_scenario=base_scenario,
                             price_convention=p.gep_price_convention,
+                            stated_price=getattr(p, 'land_carbon_price_usd_per_mg_c', None),
                             gep_base_year=p.gep_base_year,
                             retained=getattr(p, 'es_provision_retained', None),
                             from_year=getattr(p, 'es_provision_from_year', None),
@@ -519,7 +531,7 @@ def terrestrial_carbon_scc_valuation(p):
     baseline_by_year = {y: stock_by_country(base_scenario, y) for y in anchor_years}
     stocks = {s: {y: stock_by_country(s, y) for y in anchor_years} for s in scenarios}
 
-    df_price = pd.read_excel(p.gep_price_input_path)[[p.gep_price_convention, 'year']]
+    df_price = _price_table(p)
     price = float(df_price.loc[df_price['year'] == int(p.gep_base_year), p.gep_price_convention].iloc[0])
 
     out = tcf.scc_valuation_rows(

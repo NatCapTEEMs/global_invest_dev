@@ -87,8 +87,10 @@ code, and the lookup is applied to the 2019 land cover.
 Carbon zone 0 is the zone map's fill, the cells outside every carbon zone. As in the authors' code,
 it has no key in the lookup, so its cells carry no density, missing rather than zero. A country
 whose regions hold no valid cell is therefore missing, a blank row. A country whose valid cells sum
-to zero is zero. The price is the series value at full precision, 13.185088586933462 per Mg C. The
-authors' table rounds it to 13.19, which on the same stock puts their total \$1.98 billion higher.
+to zero is zero. The price is the stated \$13.19 per Mg C (`land_carbon_price_usd_per_mg_c`), as in
+the write-up and the authors' code. It is the series value, 13.185088586933462, rounded to cents,
+and a run stops if the stated price stops being that. A blank parameter uses the full value, which
+on the same stock is \$1.98 billion lower.
 
 The library differs from the registered code in three places, none of them a method change. It
 publishes one row per country, where the registered code repeats a split country's value on
@@ -105,19 +107,19 @@ r250 identifiers and attributes, `year`, `terrestrial_carbon_quantity` (Mg C), t
 
 ## Coverage
 
-The published table is one row for each of the account's 250 countries, base year 2019, in 2019
-USD. 234 rows carry a value, totalling \$5,328,155,728,197.37 on 404.1 billion Mg C. Antarctica is
+The table is one row for each of the account's 250 countries, base year 2019, in 2019
+USD. 234 rows carry a value, totalling \$5,330,140,453,100.16 on 404.1 billion Mg C. The same stock
+at the full series price gave \$5,328,155,728,197.37 in the earlier table. Antarctica is
 zero and 15 small islands and territories are missing, the same rows as in the authors' table. A zero means the
 computation returned zero. A missing row means the data to compute one is absent.
 
 ## What is open
 
 - The residual against the authors' 1 September table is explained in total, not country by
-  country. Keys and masks are identical. Priced at their 13.19, the values differ by \$6,659 in
+  country. Keys, masks and price are identical. The values differ by \$6,659 in
   total, 504.86 Mg C or 1.25e-9 of the stock, and every country lies within the bound that float32
   storage of the densities allows, the largest at 9.1e-8. In total the residual splits into the
-  lookup means and the per-cell storage. The account keeps 13.185088586933462 from the price
-  table, where the authors' code uses 13.19.
+  lookup means and the per-cell storage.
 - The lookup means are checked for range and plausibility, not recomputed from the Spawn raster,
   which takes one global pass over 8.4 billion cells.
 
