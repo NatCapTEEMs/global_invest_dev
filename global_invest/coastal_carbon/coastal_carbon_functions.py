@@ -71,18 +71,69 @@ MANGROVE_AGB_TO_C = 0.48   # Hamilton & Friess 2018
 MANGROVE_BGB_TO_C = 0.39   # Howard et al. 2014
 MANGROVE_SOIL_SOURCE_DEPTH_CM = 100
 MANGROVE_SOIL_C_DEPTH_CM = 30
-MANGROVE_CARBON_STOCK_ALGORITHM_VERSION = 'mangrove_30cm_v1'
+MANGROVE_CARBON_STOCK_ALGORITHM_VERSION = 'mangrove_30cm_beck_v2'
+
+
+# IPCC Wetlands Supplement Table 4.5 supplies ratios. The code groups follow
+# observations in Wang et al. (2025), with project proxies for 8 and 26.
+BECK_GROUPS = (
+    ((1, 2, 3), MANGROVE_BGB_AGB_RATIO_TROPICAL_WET),
+    ((4, 5, 6, 7, 9), MANGROVE_BGB_AGB_RATIO_TROPICAL_DRY),
+    ((8, 11, 12, 14, 15, 26), MANGROVE_BGB_AGB_RATIO_SUBTROPICAL),
+)
+BECK_SEARCH_METRES = 5000
+
+
+def sample_beck_classes(src, longitude, latitude):
+    """Read Beck V3 at mangrove centres, filling coastal NoData within 5 km.
+
+    Use native categorical cells and approximate local distances in metres.
+    Wrap longitude at the antimeridian. Only read the latitude band needed.
+    """
+    if (src.crs != rasterio.crs.CRS.from_epsg(4326)
+            or (src.width, src.height) != (43200, 21600)
+            or not src.transform.almost_equals(rasterio.transform.from_origin(
+                -180, 90, 1 / 120, 1 / 120)) or src.nodata != 0):
+        raise ValueError('Expected global Beck V3 30 arc-second grid with NoData 0')
+    col, row = ~src.transform * (longitude, latitude)
+    x, y = np.floor(col).astype(int), np.floor(row).astype(int)
+    metres = 111195 / 120
+    radius = int(np.ceil(BECK_SEARCH_METRES / metres))
+    start = max(0, y.min() - radius)
+    stop = min(src.height, y.max() + radius + 1)
+    band = src.read(1, window=rasterio.windows.Window(0, start, src.width, stop - start))
+    codes = band[y - start, x % src.width]
+    gaps = np.flatnonzero(codes == 0)
+    filled = np.zeros(codes.shape, dtype=bool)
+    if not gaps.size:
+        return codes, filled
+    scale = np.cos(np.deg2rad(latitude[gaps]))
+    width = int(np.ceil(radius / scale.min()))
+    best = np.full(gaps.size, float(BECK_SEARCH_METRES))
+    for dy in range(-radius, radius + 1):
+        yy = y[gaps] + dy
+        for dx in range(-width, width + 1):
+            xx = x[gaps] + dx
+            distance = metres * np.hypot(
+                yy + 0.5 - row[gaps], (xx + 0.5 - col[gaps]) * scale)
+            candidate = band[np.clip(yy - start, 0, len(band) - 1), xx % src.width]
+            use = (candidate > 0) & (distance <= best) & (yy >= start) & (yy < stop)
+            codes[gaps[use]] = candidate[use]
+            best[use] = distance[use]
+    filled[gaps] = codes[gaps] > 0
+    return codes, filled
 
 
 def calculate_mangrove_density_array(latitude_arr, precipitation_arr=None,
-                                     soc_arr=None):
+                                     soc_arr=None, koppen_arr=None):
     """
     Vectorised mangrove total carbon density (Mg C/ha).
 
     AGB: Hamilton & Friess (2018) EQ5 latitude regression
         AGB (t/ha) = max(0, -6.4305 * |lat| + 271.747)
     BGB: AGB x IPCC 2014 zone-specific ratio (0.49 tropical wet, 0.29 tropical
-         dry, 0.96 subtropical). If precipitation_arr is None, all tropics use
+         dry, 0.96 subtropical). Beck classes take priority. Where unavailable,
+         use precipitation and latitude. Without precipitation, tropics use
          the wet ratio (0.49). Tropical/subtropical split at |lat| = 23.5 deg.
     SOC: from the Sanderman 2018 0--100 cm raster when provided; otherwise a
          0--100 cm latitude step function. Both are scaled to the 30-cm
@@ -104,6 +155,10 @@ def calculate_mangrove_density_array(latitude_arr, precipitation_arr=None,
             is_tropical, MANGROVE_BGB_AGB_RATIO_TROPICAL_WET,
             MANGROVE_BGB_AGB_RATIO_SUBTROPICAL,
         )
+
+    if koppen_arr is not None:
+        for classes, ratio in BECK_GROUPS:
+            bgb_ratio = np.where(np.isin(koppen_arr, classes), ratio, bgb_ratio)
 
     bgb_t_per_ha = agb_t_per_ha * bgb_ratio
     agb_c = agb_t_per_ha * MANGROVE_AGB_TO_C
@@ -1459,7 +1514,8 @@ def align_raster_to_template(src_raster_path, template_raster_path, out_path,
 
 def compute_carbon_stock_by_eez(ecosystem_mask_path, eez_id_raster_path,
                                 ha_per_cell_path, density_func, eez_ids,
-                                chunk_rows=2048, extra_raster_paths=None):
+                                chunk_rows=2048, extra_raster_paths=None,
+                                beck_path=None):
     """
     Stream a global per-pixel carbon stock calculation aggregated per EEZ.
 
@@ -1482,6 +1538,8 @@ def compute_carbon_stock_by_eez(ecosystem_mask_path, eez_id_raster_path,
         Set of valid EEZ IDs (used to size accumulators and order output rows).
     chunk_rows : int
         Row-block size to read per iteration.
+    beck_path : str, optional
+        Native Beck V3 climate grid for mangrove BGB only.
     extra_raster_paths : dict[str, str], optional
         Mapping kwarg name -> raster path. Each raster must be aligned to the
         ha_per_cell grid (use align_raster_to_template). The block is read per
@@ -1500,6 +1558,8 @@ def compute_carbon_stock_by_eez(ecosystem_mask_path, eez_id_raster_path,
     extra_raster_paths = extra_raster_paths or {}
 
     with contextlib.ExitStack() as stack:
+        beck = stack.enter_context(rasterio.open(beck_path)) if beck_path else None
+        climate_ha = np.zeros(3)
         src_ha = stack.enter_context(rasterio.open(ha_per_cell_path))
         src_mask = stack.enter_context(rasterio.open(ecosystem_mask_path))
         src_cid = stack.enter_context(rasterio.open(eez_id_raster_path))
@@ -1560,24 +1620,28 @@ def compute_carbon_stock_by_eez(ecosystem_mask_path, eez_id_raster_path,
             if not valid.any():
                 continue
 
+            area = ha_arr[valid] * mask_arr[valid]
+            cid_v = cid_arr[valid].astype(np.int64)
+            latitude = lat_arr[valid]
             extras = {}
             for name, src in extra_srcs.items():
-                arr = src.read(1, window=window).astype(np.float64)
+                arr = src.read(1, window=window)[valid].astype(np.float64)
                 if src.nodata is not None:
-                    arr = np.where(arr == src.nodata, np.nan, arr)
+                    arr[arr == src.nodata] = np.nan
                 extras[name] = arr
 
-            d = density_func(lat_arr, **extras)
-            ha_v = ha_arr[valid]
-            coverage_v = mask_arr[valid].astype(np.float64)
-            cid_v = cid_arr[valid].astype(np.int64)
+            if beck is not None:
+                longitude = transform.c + (np.nonzero(valid)[1] + 0.5) * transform.a
+                codes, filled = sample_beck_classes(beck, longitude, latitude)
+                extras['koppen_arr'] = codes
+                known = np.isin(codes, [c for group, _ in BECK_GROUPS for c in group])
+                climate_ha += [area[known & ~filled].sum(), area[known & filled].sum(),
+                               area[~known].sum()]
 
-            agb_pix = ha_v * coverage_v * d['agb_c_mg_per_ha'][valid]
-            bgb_pix = ha_v * coverage_v * d['bgb_c_mg_per_ha'][valid]
-            soil_pix = (
-                ha_v * coverage_v
-                * np.nan_to_num(d['soil_c_mg_per_ha'][valid], nan=0.0)
-            )
+            d = density_func(latitude, **extras)
+            agb_pix = area * d['agb_c_mg_per_ha']
+            bgb_pix = area * d['bgb_c_mg_per_ha']
+            soil_pix = area * np.nan_to_num(d['soil_c_mg_per_ha'], nan=0.0)
             total_pix = agb_pix + bgb_pix + soil_pix
 
             agb_sum += np.bincount(cid_v, weights=agb_pix, minlength=max_id)
@@ -1585,6 +1649,9 @@ def compute_carbon_stock_by_eez(ecosystem_mask_path, eez_id_raster_path,
             soil_sum += np.bincount(cid_v, weights=soil_pix, minlength=max_id)
             total_sum += np.bincount(cid_v, weights=total_pix, minlength=max_id)
 
+    if beck_path:
+        print("Mangrove BGB area (ha): direct %.3f, nearest %.3f, fallback %.3f"
+              % tuple(climate_ha))
     rows_out = []
     for cid in eez_ids:
         cid_i = int(cid)
@@ -1610,6 +1677,7 @@ def compute_mangrove_carbon_stock_with_sanderman(
     eez_ids,
     sanderman_soc_path=None,
     precipitation_path=None,
+    beck_path=None,
 ):
     """
     Single-call orchestrator for per-pixel mangrove carbon stock by EEZ.
@@ -1629,7 +1697,9 @@ def compute_mangrove_carbon_stock_with_sanderman(
     else:
         print("  Mangrove SOC source: latitude step function fallback")
 
-    if precipitation_path and os.path.exists(precipitation_path):
+    if beck_path:
+        print(f"  Mangrove BGB ratio: Beck V3 ({beck_path})")
+    elif precipitation_path and os.path.exists(precipitation_path):
         precip_aligned = os.path.join(project_dir, "precipitation_aligned_10sec.tif")
         align_raster_to_template(precipitation_path, ha_per_cell_path, precip_aligned,
                                  resampling='average', dtype='float32')
@@ -1643,6 +1713,8 @@ def compute_mangrove_carbon_stock_with_sanderman(
         eez_id_raster_path=eez_id_raster_path,
         ha_per_cell_path=ha_per_cell_path,
         density_func=calculate_mangrove_density_array,
+        beck_path=beck_path,
+        chunk_rows=64,
         eez_ids=eez_ids,
         extra_raster_paths=extra_raster_paths,
     )
