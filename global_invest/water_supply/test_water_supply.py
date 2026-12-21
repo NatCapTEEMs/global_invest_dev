@@ -517,9 +517,11 @@ def test_the_implied_price_is_what_a_cubic_metre_earns_in_agriculture():
 
 
 # --- Agriculture (GEP-WaterUse-Agriculture replication): pinned reference, final-stage reproduction ---
-# These tests reproduce the author's final valuation and aggregation stage from his own
-# processed inputs (theta x GPV 2020). They do not reproduce the upstream lambda, SPAM or
-# crop-mapping construction and are not scientific validation.
+# These tests check the final valuation and aggregation stage against the author's processed
+# inputs and outputs (theta x GPV 2020, commit e229f881). Those outputs predate the author's
+# completeness rule (45c98a85): they count a missing component as zero. So every value both rules
+# define must agree, and the rows that differ must be exactly the ones the rule names. The tests
+# do not reproduce the upstream lambda, SPAM or crop-mapping construction.
 AGRICULTURE_REFERENCE_DIR = os.path.join(REFERENCE_DIR, 'agriculture', 'shunkei_e229f881')
 AGRICULTURE_REFERENCE_SHA256 = {
     'lambda_jr_tbl_CropGBWater.csv': '01a245c7f9d492560d95c736e9274fb846a001a921e08a9fe21c582c4e058f4c',
@@ -580,7 +582,13 @@ def _assert_column_reproduced(merged, ours, reference):
     assert close.all(), f'{ours}: {int((~close).sum())} rows outside tolerance'
 
 
-def test_agriculture_valuation_reproduces_reference_crop_rows():
+AGRICULTURE_SIDES = [('GEP_gn_rf', 'GEP_gn_rf_jr', 'basis_rain'), ('GEP_gn_ir', 'GEP_gn_irr_jr', 'basis_irr'),
+                     ('GEP_bl_irr', 'GEP_bl_irr_jr', 'basis_irr'), ('GEP_total_irr', 'GEP_total_irr_jr', 'basis_irr'),
+                     ('GEP_gn_rf_vmr', 'GEP_gn_rf_vmr_jr', 'basis_rain'),
+                     ('GEP_gn_ir_vmr', 'GEP_gn_irr_vmr_jr', 'basis_irr')]
+
+
+def test_agriculture_valuation_matches_reference_crop_rows_outside_the_completeness_rule():
     reference = _agriculture_reference('gep_agwater_crop_country_source.csv')
     keys = ['CropGBWater_crop', 'iso3_r250_label']
     assert not reference.duplicated(keys).any()
@@ -590,29 +598,91 @@ def test_agriculture_valuation_reproduces_reference_crop_rows():
     merged = actual.merge(reference, on=keys, how='outer', indicator=True,
                           validate='one_to_one')
     assert (merged['_merge'] == 'both').all(), 'row coverage differs from the reference merge filters'
-    for ours, his in [('GEP_gn_rf', 'GEP_gn_rf_jr'), ('GEP_gn_ir', 'GEP_gn_irr_jr'),
-                      ('GEP_bl_irr', 'GEP_bl_irr_jr'), ('GEP_total_irr', 'GEP_total_irr_jr'),
-                      ('GEP_gn_rf_vmr', 'GEP_gn_rf_vmr_jr'), ('GEP_gn_ir_vmr', 'GEP_gn_irr_vmr_jr'),
-                      ('GEP_total', 'GEP_total_jr')]:
-        _assert_column_reproduced(merged, ours, his)
+    for ours, his, basis in AGRICULTURE_SIDES:
+        # A side with no production is zero now, also where the older output left it missing.
+        no_production = merged[basis] == 0
+        assert (merged.loc[no_production, ours] == 0).all()
+        _assert_column_reproduced(merged[~no_production], ours, his)
+    incomplete = merged[['GEP_gn_rf', 'GEP_gn_ir', 'GEP_bl_irr']].isna().any(axis=1)
+    assert 0 < incomplete.sum() < len(merged)
+    assert merged.loc[incomplete, 'GEP_total'].isna().all()
+    _assert_column_reproduced(merged[~incomplete], 'GEP_total', 'GEP_total_jr')
 
 
-def test_agriculture_country_aggregation_reproduces_reference():
-    country = wf.aggregate_agriculture_gep_to_country(_agriculture_reference_valuation())
+def test_agriculture_country_aggregation_matches_reference_where_every_crop_is_complete():
+    crops = _agriculture_reference_valuation()
+    country = wf.aggregate_agriculture_gep_to_country(crops)
     reference = _agriculture_reference('gep_agwater_country_source.csv')
     assert not reference.duplicated('iso3_r250_label').any()
     assert not country.duplicated('iso3_r250_label').any()
-    assert len(country) == len(reference) == 145
-    merged = country.merge(reference, on='iso3_r250_label', how='outer',
-                           suffixes=('_ours', '_reference'), indicator=True)
-    assert (merged['_merge'] == 'both').all(), 'country coverage differs from the reference'
-    for column in ['GEP_gn_rf', 'GEP_gn_ir', 'GEP_bl_irr', 'GEP_total_irr',
-                   'GEP_gn_rf_vmr', 'GEP_gn_ir_vmr', 'GEP_total']:
-        _assert_column_reproduced(merged, column + '_ours', column + '_reference')
+    assert len(reference) == 145
+    incomplete = set(crops.loc[crops['GEP_total'].isna(), 'iso3_r250_label'])
+    merged = country[~country['iso3_r250_label'].isin(incomplete)].merge(
+        reference[~reference['iso3_r250_label'].isin(incomplete)], on='iso3_r250_label', how='outer',
+        suffixes=('_ours', '_reference'), indicator=True)
+    assert len(merged) > 100 and (merged['_merge'] == 'both').all()
+    _assert_column_reproduced(merged, 'GEP_total_ours', 'GEP_total_reference')
     assert (merged['n_crop_ours'] == merged['n_crop_reference']).all()
-    # the global check reads the UNROUNDED sum from the staged reference itself
-    assert np.isclose(country['GEP_total'].sum(), reference['GEP_total'].sum(),
-                      rtol=AGRICULTURE_RTOL, atol=AGRICULTURE_ATOL_THOUSAND_USD)
+    # Elsewhere only whole crops leave: the country total is the author's own crop rows that remain.
+    rows = _agriculture_reference('gep_agwater_crop_country_source.csv').merge(
+        crops.loc[crops['GEP_total'].notna(), ['CropGBWater_crop', 'iso3_r250_label']])
+    kept = rows.groupby('iso3_r250_label')['GEP_total_jr'].sum()
+    ours = country.set_index('iso3_r250_label')['GEP_total']
+    assert set(kept.index) == set(ours.index)
+    assert np.allclose(ours, kept.reindex(ours.index), rtol=AGRICULTURE_RTOL, atol=AGRICULTURE_ATOL_THOUSAND_USD)
+
+
+def _one_country_crops(rows):
+    """Crop rows of one country: crop, rainfed and irrigated basis, then the three water and two VMR coefficients."""
+    columns = ['CropGBWater_crop', 'basis_rain', 'basis_irr', 'lambda_gn_rf', 'lambda_gn_ir', 'lambda_bl_ir',
+               'lambda_gn_rf_vmr', 'lambda_gn_ir_vmr']
+    df = pd.DataFrame(rows, columns=columns).assign(iso3_r250_label='AAA')
+    df['lambda_total_ir'] = df['lambda_gn_ir'] + df['lambda_bl_ir']
+    keys = ['CropGBWater_crop', 'iso3_r250_label']
+    crop = wf.agriculture_gep_from_lambda(df[keys + [c for c in df.columns if c.startswith('lambda_')]],
+                                          df[keys + ['basis_rain', 'basis_irr']])
+    return crop.set_index('CropGBWater_crop'), wf.aggregate_agriculture_gep_to_country(crop)
+
+
+def test_a_missing_coefficient_on_real_production_leaves_the_whole_crop_out():
+    nan = np.nan
+    crop, country = _one_country_crops([
+        ['Complete', 60., 40., .5, .25, .5, .2, .1],
+        ['NoIrrigation', 100., 0., .5, nan, nan, .2, nan],
+        ['NoBlue', 60., 40., .5, .25, nan, .2, .1]])
+    assert crop.loc['Complete', 'GEP_total'] == pytest.approx(60.)
+    # No irrigated production: the missing irrigated coefficients are not needed and count as zero.
+    assert crop.loc['NoIrrigation', 'GEP_total'] == pytest.approx(50.)
+    assert crop.loc['NoIrrigation', 'GEP_gn_ir_vmr'] == 0
+    assert np.isnan(crop.loc['NoBlue', 'GEP_total'])
+    # The incomplete crop leaves the water total, its known parts and the VMR pair together.
+    assert country.loc[0, 'GEP_total'] == pytest.approx(110.)
+    assert country.loc[0, 'GEP_gn_rf'] == pytest.approx(80.)
+    assert country.loc[0, 'GEP_gn_rf_vmr'] == pytest.approx(32.)
+    assert country.loc[0, 'GEP_gn_ir_vmr'] == pytest.approx(4.)
+    assert country.loc[0, 'n_crop'] == 2
+
+
+def test_a_country_with_no_complete_crop_has_no_row():
+    crop, country = _one_country_crops([['NoBlue', 60., 40., .5, .25, np.nan, .2, .1]])
+    assert len(crop) == 1 and len(country) == 0
+
+
+def test_vmr_without_any_known_coefficient_is_missing_and_a_measured_zero_is_zero():
+    nan = np.nan
+    pair = ['GEP_gn_rf_vmr', 'GEP_gn_ir_vmr']
+    # Water is valued, no VMR coefficient on any production: the zero of the absent side is not a value.
+    _, country = _one_country_crops([['Beans', 100., 0., .5, nan, nan, nan, nan]])
+    assert country.loc[0, 'GEP_total'] == pytest.approx(50.) and country.loc[0, pair].isna().all()
+    # A coefficient of zero on real production is a value.
+    _, country = _one_country_crops([['Beans', 100., 0., .5, nan, nan, 0., nan]])
+    assert country.loc[0, pair].tolist() == [0., 0.]
+    # One side known, the other with production and no coefficient: only that side is missing.
+    _, country = _one_country_crops([['Beans', 60., 40., .5, .25, .5, .2, nan], ['Maize', 100., 0., .5, nan, nan, .2, nan]])
+    assert country.loc[0, 'GEP_gn_rf_vmr'] == pytest.approx(32.) and np.isnan(country.loc[0, 'GEP_gn_ir_vmr'])
+    # A crop without a coefficient beside one with it: the known crop counts, as in the author's sum.
+    _, country = _one_country_crops([['Beans', 100., 0., .5, nan, nan, .2, nan], ['Maize', 100., 0., .5, nan, nan, nan, nan]])
+    assert country.loc[0, pair].tolist() == pytest.approx([20., 0.])
 
 
 def test_agriculture_basis_conserves_shared_items_and_preserves_missing():
@@ -643,14 +713,67 @@ def test_agriculture_basis_conserves_shared_items_and_preserves_missing():
                                               2019, 'crop_provision_gep')
 
 
+def _crop_account():
+    crops = pd.DataFrame({'iso3': ['AAA', 'AAA', 'BBB'], 'item_code_fao': [176, 27, 176],
+                          'gross_value_usd': [1000., 500., 700.]})
+    countries = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB', 'CCC'], 'year': [2019] * 3,
+                              'rental_rate': [.1, np.nan, np.nan], 'crop_total_gep': [150., np.nan, np.nan]})
+    names = pd.DataFrame({'Item Code': ['176', '27', '176', 'F1'], 'Item': ['Beans', 'Rice', 'Beans', 'Other']})
+    return crops, countries, names
+
+
+def test_agriculture_values_the_published_crop_rent_at_one_rate():
+    crops, countries, names = _crop_account()
+    rent = wf.crop_rent_from_account(crops, countries, names, 2019).set_index(['iso3_r250_label', 'crop'])['crop_rent']
+    assert rent['AAA', 'Beans'] == pytest.approx(100.) and rent['AAA', 'Rice'] == pytest.approx(50.)
+    assert np.isnan(rent['BBB', 'Beans'])   # no rental rate: missing, not zero
+    with pytest.raises(ValueError, match='do not add up.*AAA'):
+        wf.crop_rent_from_account(crops, countries.assign(crop_total_gep=[15., np.nan, np.nan]), names, 2019)
+    with pytest.raises(ValueError, match='do not add up.*BBB'):
+        wf.crop_rent_from_account(crops, countries.assign(rental_rate=[.1, .1, np.nan]), names, 2019)
+    with pytest.raises(ValueError, match='not 2020'):
+        wf.crop_rent_from_account(crops, countries, names, 2020)
+    with pytest.raises(ValueError, match='without exactly one name'):
+        wf.crop_rent_from_account(crops, countries, names[names['Item'] != 'Rice'], 2019)
+    with pytest.raises(ValueError, match='repeats'):
+        wf.crop_rent_from_account(pd.concat([crops, crops.iloc[[0]]]), countries, names, 2019)
+
+
+def test_agriculture_water_never_exceeds_the_crop_rent_it_is_a_share_of():
+    crops, countries, names = _crop_account()
+    values = wf.crop_rent_from_account(crops, countries, names, 2019)
+    corr = pd.DataFrame({'CropGBWater_crop': ['Beansdry'], 'FAOSTAT_Item': ['Beans']})
+    spam = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB'], 'CropGBWater_crop': ['Beansdry'] * 2,
+                         'Q_total_for_share': [1., 1.], 'share_prod_rain': [.6, .6], 'share_prod_irr': [.4, .4]})
+    ones = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB'], 'CropGBWater_crop': ['Beansdry'] * 2,
+                         'lambda_gn_rf': [1., 1.], 'lambda_gn_ir': [.3, .3], 'lambda_bl_ir': [.7, .7],
+                         'lambda_total_ir': [1., 1.]})
+    basis, diagnostics = wf.agriculture_basis_from_crop_values(values, corr, spam, 2019, 'crop_rent')
+    water = wf.aggregate_agriculture_gep_to_country(wf.agriculture_gep_from_lambda(ones, basis))
+    # At the largest coefficients water equals the rent of the covered crop and leaves rice out.
+    assert water['iso3_r250_label'].tolist() == ['AAA']
+    assert water['GEP_total'].tolist() == pytest.approx([100.])
+    assert diagnostics['unmapped_items']['crop'].tolist() == ['Rice']
+
+
+def test_staged_coefficients_are_shares():
+    table = pd.read_csv(os.path.join(REFERENCE_DIR, 'agriculture', 'shunkei_e229f881', 'lambda_jr_tbl_CropGBWater.csv'))
+    values = table[list(wf.AGRICULTURE_LAMBDA_COLUMNS)]
+    assert values.min().min() >= 0 and values.max().max() <= 1
+    assert (table['lambda_gn_ir'] + table['lambda_bl_ir']).max() <= 1
+
+
 def test_agriculture_task_recomputes_changed_inputs_and_registers_paths(tmp_path, monkeypatch):
     from global_invest.water_supply import water_supply_tasks as wt
     monkeypatch.setattr(wt, 'publish_inputs', lambda p: p)
     p = SimpleNamespace(cur_dir=str(tmp_path), project_dir=str(tmp_path), run_this=True,
                         gep_base_year=2019, results={})
     frames = {
-        'crop_values': pd.DataFrame({'iso3_r250_label': ['AAA'], 'crop': ['Beans'],
-                                     'year': [2019], 'crop_provision_gep': [100.]}),
+        'crop_account_by_crop': pd.DataFrame({'iso3': ['AAA'], 'item_code_fao': [176],
+                                              'gross_value_usd': [1000.]}),
+        'crop_account_by_country': pd.DataFrame({'iso3_r250_label': ['AAA'], 'year': [2019],
+                                                 'rental_rate': [.1], 'crop_total_gep': [100.]}),
+        'fao_item_names': pd.DataFrame({'Item Code': ['176'], 'Item': ['Beans']}),
         'agriculture_correspondence': pd.DataFrame({'CropGBWater_crop': ['Beans'],
                                                     'FAOSTAT_Item': ['Beans']}),
         'agriculture_spam': pd.DataFrame({'iso3': ['AAA'], 'CropGBWater_crop': ['Beans'],
@@ -663,16 +786,35 @@ def test_agriculture_task_recomputes_changed_inputs_and_registers_paths(tmp_path
         path = str(tmp_path / (name + '.csv'))
         frame.to_csv(path, index=False)
         setattr(p, 'water_supply_' + name + '_path', path)
+    # The earlier per-crop table, at other prices, is still registered for erosion. Water must not read it.
+    earlier = str(tmp_path / 'earlier.csv')
+    pd.DataFrame({'iso3_r250_label': ['AAA'], 'crop': ['Beans'], 'year': [2019],
+                  'crop_provision_gep': [500.]}).to_csv(earlier, index=False)
+    p.results['crop_provision'] = {'gep_by_country_year_crop': earlier}
     wt.agriculture_water(p)
     first = pd.read_csv(p.water_supply_agriculture_country_path)
     assert first.loc[0, 'water_use_agriculture_gep'] == pytest.approx(60.)
     assert first.loc[0, 'water_use_irrigation_gep'] == pytest.approx(60.)
     assert first.loc[0, 'water_use_irrigated_total_gep'] == pytest.approx(30.)
-    frames['crop_values']['crop_provision_gep'] = 200.
-    frames['crop_values'].to_csv(p.water_supply_crop_values_path, index=False)
+    frames['crop_account_by_crop']['gross_value_usd'] = 2000.
+    frames['crop_account_by_crop'].to_csv(p.water_supply_crop_account_by_crop_path, index=False)
+    with pytest.raises(ValueError, match='do not add up'):
+        wt.agriculture_water(p)
+    frames['crop_account_by_country']['crop_total_gep'] = 200.
+    frames['crop_account_by_country'].to_csv(p.water_supply_crop_account_by_country_path, index=False)
     wt.agriculture_water(p)
     second = pd.read_csv(p.water_supply_agriculture_country_path)
     assert second.loc[0, 'water_use_agriculture_gep'] == pytest.approx(120.)
+    # Without the blue coefficient the irrigated production has no complete value. The crop leaves the
+    # country table, stays in the crop table without a total and is listed as missing.
+    frames['agriculture_lambda'].assign(lambda_bl_ir=np.nan).to_csv(p.water_supply_agriculture_lambda_path, index=False)
+    wt.agriculture_water(p)
+    assert len(pd.read_csv(p.water_supply_agriculture_country_path)) == 0
+    assert pd.read_csv(p.water_supply_agriculture_crop_path)['GEP_total'].isna().tolist() == [True]
+    assert len(pd.read_csv(tmp_path / 'agriculture_missing_coefficients.csv')) == 1
+    coverage = pd.read_csv(tmp_path / 'agriculture_coverage.csv').iloc[0]
+    assert coverage['split_basis_without_coefficients_usd'] == pytest.approx(200.)
+    assert coverage['valued_crop_country_rows'] == 0
     p.run_this = False
     wt.agriculture_water(p)
     assert os.path.isfile(p.water_supply_agriculture_country_path)

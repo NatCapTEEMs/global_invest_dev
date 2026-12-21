@@ -123,7 +123,14 @@ of water volume or of value. Multiplying it by a monetary value attributes that 
 in proportion, which is an assumption of the method, not a measured water rent. The author
 first applied it to crop value added (gross production value times θ, the
 agricultural value-added share) and confirmed on 28 October 2026 that the monetary base is now
-commercial-agriculture GEP, the crop rent this account uses.
+the crop rent of the account. The base is the account's agreed 2019 total crop rent: commercial and
+subsistence together, with the CWoN rental rate applied once.
+
+`crop_rent_from_account` takes that rent from the two published crop account tables. Each crop's
+gross value (2019 production times price) is multiplied once by its country's 2019 rental rate,
+and the crops must add up to the published country total or the step stops. Water values the same
+crop rent the account reports, and every coefficient lies between 0 and 1, so water cannot exceed
+crop rent. No cap is applied.
 
 ### Valuation
 
@@ -137,19 +144,26 @@ all-missing group stays missing instead of the author's na.rm zero, because the 
 genuine gaps and a fabricated zero would read as measured.
 
 `agriculture_gep_from_lambda` is the author's final stage (Code/5): the three lambda-times-basis
-products, their VMR pair, and `GEP_total` as the rowwise sum over the three components with
-missing treated as zero, replicated from the author with partial totals included.
-`aggregate_agriculture_gep_to_country` is the author's sum-if-any country aggregation.
+products, their VMR pair, and `GEP_total` as their sum. It follows the completeness rule of the
+current author code. A side with no production contributes zero, whatever its coefficient. If a
+coefficient is missing for a side with production, the crop has no total in that country.
+`aggregate_agriculture_gep_to_country` sums the crops that have a total, and takes the components
+and the VMR pair from the same crops, as the author does.
+
+The library departs from the author in one case, for the VMR pair only. The author's sum gives zero
+where production exists but none of it has a VMR coefficient. The library leaves that value missing,
+because it is unknown. The world total is the same either way.
 
 The replication and the account run are not the same calculation. The test suite feeds the two
-functions the author's own theta x GPV 2020 basis in thousand current US$ and reproduces the author's
-September 21 crop-country and country results within measured float-reordering noise. The
-`agriculture_water` task instead feeds the account's 2019 commercial crop-provision values in
+functions the author's own theta x GPV 2020 basis in thousand current US$. The author's September 21
+results predate the completeness rule. Every crop and country value that both rules define agrees
+with them within measured float-reordering noise, and the others are the crops the rule removes. The
+`agriculture_water` task instead feeds the crop account's 2019 crop rent in
 current USD, with the CWoN rental rate already applied, so no theta and no rental
-re-application, split rainfed/irrigated by the author's SPAM shares. That basis is the author's
-own: on 28 October 2026 he confirmed commercial-agriculture GEP as the monetary base of his updated
-valuation. His updated code is not yet public, so the account's run follows his Code/5 arithmetic
-and is not compared with an output of his on that basis. The author's upstream lambda, SPAM, crop-mapping and theta
+re-application, split rainfed/irrigated by the author's SPAM shares. The author confirmed crop
+GEP as the monetary base of the updated valuation. The account's run follows the updated Code/5
+arithmetic on the crop account's total rent. No author output on that basis was available to
+compare it with. The author's upstream lambda, SPAM, crop-mapping and theta
 derivations are taken as given, and matching the author's final-stage outputs proves fidelity, not
 correctness.
 
@@ -166,8 +180,8 @@ figure is the water-attributable part of a joint rent.
 
 Coverage is disclosed rather than repaired. Items with no correspondence row stay out of the
 basis and are written to `agriculture_unmapped_items.csv`. Rice is the largest. Crop-country
-values whose SPAM row is absent or zero stay unsplit and carry their status. Split basis rows
-with no lambda coefficients are written to `agriculture_missing_coefficients.csv`, and
+values whose SPAM row is absent or zero stay unsplit and carry their status. Crops with production
+but without a coefficient that it needs are written to `agriculture_missing_coefficients.csv`, and
 `agriculture_coverage.csv` summarizes the value at each stage.
 
 ## Municipal water
@@ -251,9 +265,11 @@ From `es_parameters.csv`, scoped to the `water_supply` service:
 - `water_supply_municipal_results_path`, the authors' final municipal table under
   `municipal/lifeng_f94e33a4_dr02/` in base_data, with a `water_supply_municipal_results_source`
   row and a provenance README beside the file.
-- `water_supply_crop_values_path`, the commercial crop country-item table in USD, blank by
-  default: the task falls back to the crop_provision results registry, then to
-  `water_supply_crop_values_relative_file` against the project directory. Reading the
+- `water_supply_crop_account_by_crop_path` and `water_supply_crop_account_by_country_path`, the
+  published crop account's two tables in USD, blank by default: the task falls back to the
+  crop_provision results registry, then to the matching `_relative_file` against the project
+  directory. `water_supply_fao_item_names_path` gives the FAOSTAT item names the crop
+  correspondence uses. Reading the
   producer's own path removes the copy, not the staleness: the table is only as fresh as the
   last crop_provision run, so the agriculture figure's provenance includes the crop_provision
   run that wrote it, and a crop_provision change requires regenerating that table before this

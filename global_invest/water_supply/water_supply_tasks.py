@@ -280,24 +280,26 @@ def water_use_components(p):
 
 
 def agriculture_water(p):
-    """Apply the GEP-WaterUse-Agriculture processed coefficients to the account's crop-rent
-    values in USD."""
+    """Apply the GEP-WaterUse-Agriculture processed coefficients to the rent of the published crop
+    account, crop by crop, in USD. The two crop account tables come from the crop_provision results
+    registry, else from the crop project beside this one."""
     publish_inputs(p)
     p.water_supply_agriculture_country_path = os.path.join(p.cur_dir, 'agriculture_by_country.csv')
     p.water_supply_agriculture_crop_path = os.path.join(p.cur_dir, 'agriculture_by_crop_country.csv')
     if not p.run_this:
         return
-    crop_path = getattr(p, 'water_supply_crop_values_path', None)
-    if crop_path is None:
-        crop_path = p.results.get('crop_provision', {}).get('gep_by_country_year_crop')
-    if crop_path is None:
-        crop_path = os.path.normpath(os.path.join(
-            p.project_dir, p.water_supply_crop_values_relative_file))
-    if not os.path.isfile(crop_path):
-        raise FileNotFoundError('Agricultural water requires the commercial crop country-item '
-                                f'table in USD: {crop_path}. Run crop_provision first or set '
-                                'water_supply_crop_values_path.')
-    p.water_supply_crop_values_path = crop_path
+    # Both tables come from one account: the registry counts only where it holds the by-crop table.
+    registered = p.results.get('crop_provision', {})
+    registered = registered if 'gep_by_country_base_year_crop' in registered else {}
+    for name, result in (('water_supply_crop_account_by_crop', 'gep_by_country_base_year_crop'),
+                         ('water_supply_crop_account_by_country', 'gep_by_country_base_year')):
+        path = getattr(p, name + '_path', None) or registered.get(result)
+        if path is None:
+            path = os.path.normpath(os.path.join(p.project_dir, getattr(p, name + '_relative_file')))
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f'Agricultural water requires the published crop account: {path}. '
+                                    f'Run crop_provision first or set {name}_path.')
+        setattr(p, name + '_path', path)
     outputs = [p.water_supply_agriculture_country_path, p.water_supply_agriculture_crop_path,
                os.path.join(p.cur_dir, 'agriculture_basis.csv'),
                os.path.join(p.cur_dir, 'agriculture_coverage.csv')]
@@ -307,14 +309,18 @@ def agriculture_water(p):
     dependencies = [__file__, wf.__file__]
     if utilities.reuse_reason(p, 'water_supply', outputs, light_inputs=dependencies) is None:
         return
-    values = pd.read_csv(crop_path)
+    values = wf.crop_rent_from_account(
+        pd.read_csv(p.water_supply_crop_account_by_crop_path),
+        pd.read_csv(p.water_supply_crop_account_by_country_path),
+        pd.read_csv(p.water_supply_fao_item_names_path, encoding='utf-8-sig', dtype=str),
+        int(p.gep_base_year))
     correspondence = pd.read_csv(p.water_supply_agriculture_correspondence_path)
     spam = pd.read_csv(p.water_supply_agriculture_spam_path).rename(
         columns={'iso3': 'iso3_r250_label'})
     coefficients = pd.read_csv(p.water_supply_agriculture_lambda_path).rename(
         columns={'iso3': 'iso3_r250_label'})
     basis, diagnostics = wf.agriculture_basis_from_crop_values(
-        values, correspondence, spam, int(p.gep_base_year), 'crop_provision_gep')
+        values, correspondence, spam, int(p.gep_base_year), 'crop_rent')
     crop = wf.agriculture_gep_from_lambda(coefficients, basis)
     country = wf.aggregate_agriculture_gep_to_country(crop).rename(columns={
         'GEP_gn_rf': 'water_use_rainfed_green_gep',
@@ -333,7 +339,10 @@ def agriculture_water(p):
     basis.to_csv(outputs[2], index=False)
     covered = basis.merge(coefficients, on=['CropGBWater_crop', 'iso3_r250_label'],
                           how='left', validate='one_to_one')
-    missing = covered[list(wf.AGRICULTURE_LAMBDA_COLUMNS)].isna().all(axis=1)
+    # Every row with a split value and no total: some coefficient its production needs is missing.
+    valued = crop.loc[crop['GEP_total'].notna(), ['CropGBWater_crop', 'iso3_r250_label']]
+    covered = covered.merge(valued.assign(valued=True), on=list(valued.columns), how='left')
+    missing = covered.pop('valued').isna() & (covered[['basis_rain', 'basis_irr']].sum(axis=1) > 0)
     covered.loc[missing].to_csv(os.path.join(p.cur_dir, 'agriculture_missing_coefficients.csv'),
                                index=False)
     summary = {'mapped_value_usd': diagnostics['mapped_value_total'],
@@ -342,7 +351,7 @@ def agriculture_water(p):
                'split_basis_without_coefficients_usd':
                    covered.loc[missing, ['basis_rain', 'basis_irr']].sum().sum(),
                'agriculture_gep_usd': country['water_use_agriculture_gep'].sum(),
-               'valued_countries': len(country), 'valued_crop_country_rows': len(crop)}
+               'valued_countries': len(country), 'valued_crop_country_rows': len(valued)}
     pd.DataFrame([summary]).to_csv(outputs[3], index=False)
     for name in ['unmapped_items', 'shared_value_unallocated', 'unsplit_value_by_status']:
         diagnostics[name].to_csv(os.path.join(p.cur_dir, f'agriculture_{name}.csv'),
