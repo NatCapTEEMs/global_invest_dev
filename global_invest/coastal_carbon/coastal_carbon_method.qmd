@@ -194,6 +194,18 @@ because Maxwell predicts strictly on Worthington et al. (2024) tidal marshes wit
 and masks pixels outside the model Area of Applicability. Unsupported salt-marsh soil remains
 missing (`NaN`).
 
+## Input data setup and upgrading
+
+Both new inputs introduced by this update must be staged under the configured `base_data_dir` before running the coastal-carbon tasks. Missing files raise `FileNotFoundError` instead of falling back silently.
+
+- **Salt-marsh soil carbon (Maxwell et al., 2024, version 2):** Download `pred0_aoa.zip` (MD5 `b664edf33b56d5925a19249e7d14106a`) and `GRID.zip` (MD5 `f54a41c56bbb210b43d0ccd2d02ca490`) from [Zenodo record 17631101](https://zenodo.org/records/17631101). Keep **both ZIP archives zipped** (do not unpack them). `salt_marsh_carbon_stock` verifies both archive MD5s and reads `GRID/TidalMarsh_Exports.shp` and `pred0_aoa/*.tif` directly via `zipfile` and `/vsizip/`. Stage them at:
+  - `<base_data_dir>/global_invest/coastal_carbon/maxwell_2024_v2/pred0_aoa.zip`
+  - `<base_data_dir>/global_invest/coastal_carbon/maxwell_2024_v2/GRID.zip`
+- **Mangrove climate classes (Beck et al., 2023, V3, 1991-2020):** Download the V3 GeoTIFF archive from [Figshare DOI 10.6084/m9.figshare.21789074.v2](https://doi.org/10.6084/m9.figshare.21789074.v2) and extract the 30-arc-second 1991-2020 GeoTIFF member `1991_2020/koppen_geiger_0p00833333.tif` (EPSG:4326, `43200 x 21600`, `uint8`, NoData `0`, SHA-256 `2130f0071dfb2904947d8ec3a0d807fac71004df76e769262004f1602e4d6a13`, optionally keeping `legend.txt` beside `1991_2020/`). Stage it at:
+  - `<base_data_dir>/global_invest/coastal_carbon/Beck_Koppen_Geiger_V3/1991_2020/koppen_geiger_0p00833333.tif`
+
+**Upgrading an existing project safely:** Updating `global_invest/input_template/es_parameters.csv` alone does not update an existing project directory because each project retains its own `input/es_parameters.csv`, and `coastal_carbon_initialize.py` sets `skip_existing=1` on `mangrove_area_within_countries` and `salt_marsh_area_within_countries` (and on the unchanged seagrass tasks). To preserve prior results without deleting earlier outputs, initialize a separate dated runtime project directory (for example `projects/gep_coastal_carbon_<YYYYMMDD>`) from the updated template so `mangrove_area_within_countries`, `salt_marsh_area_within_countries`, `mangrove_carbon_stock`, `mangrove_storage_value`, `salt_marsh_carbon_stock`, `salt_marsh_storage_value`, `combined_ecosystem_areas`, `gep_calculation`, and `gep_result` run cleanly with exact planar coverage and the new inputs.
+
 ## Outputs
 
 Per habitat, in the habitat's own task directory:
