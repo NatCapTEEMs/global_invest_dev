@@ -21,10 +21,10 @@ def build_mangrove_carbon_calculation_task_tree(p):
         coastal_carbon_tasks.mangrove_area_within_countries, skip_existing=1
     )
     p.mangrove_carbon_stock_task = p.add_task(
-        coastal_carbon_tasks.mangrove_carbon_stock, skip_existing=1
+        coastal_carbon_tasks.mangrove_carbon_stock, skip_existing=0
     )
     p.mangrove_storage_value_task = p.add_task(
-        coastal_carbon_tasks.mangrove_storage_value, skip_existing=1
+        coastal_carbon_tasks.mangrove_storage_value, skip_existing=0
     )
     return p
 
@@ -35,10 +35,10 @@ def build_marsh_carbon_calculation_task_tree(p):
         coastal_carbon_tasks.salt_marsh_area_within_countries, skip_existing=1
     )
     p.salt_marsh_carbon_stock_task = p.add_task(
-        coastal_carbon_tasks.salt_marsh_carbon_stock, skip_existing=1
+        coastal_carbon_tasks.salt_marsh_carbon_stock, skip_existing=0
     )
     p.salt_marsh_storage_value_task = p.add_task(
-        coastal_carbon_tasks.salt_marsh_storage_value, skip_existing=1
+        coastal_carbon_tasks.salt_marsh_storage_value, skip_existing=0
     )
     return p
 
@@ -86,7 +86,7 @@ def build_gep_service_calculation_task_tree(p, include_seagrass=False):
 
     # Cross-ecosystem aggregation
     p.combined_ecosystem_areas_task = p.add_task(
-        coastal_carbon_tasks.combined_ecosystem_areas, skip_existing=1
+        coastal_carbon_tasks.combined_ecosystem_areas, skip_existing=0
     )
     p.gep_calculation_task = p.add_task(
         coastal_carbon_tasks.gep_calculation

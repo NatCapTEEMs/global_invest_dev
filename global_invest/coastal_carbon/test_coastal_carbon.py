@@ -86,10 +86,8 @@ def test_the_soil_share_scales_soil_alone():
     assert at_30['soil_c_mg_per_ha'] == pytest.approx(at_20['soil_c_mg_per_ha'] * 1.5)
     assert (at_30['agb_c_mg_per_ha'] == at_20['agb_c_mg_per_ha']).all()
     assert (at_30['bgb_c_mg_per_ha'] == at_20['bgb_c_mg_per_ha']).all()
-    marsh_30 = ccf.calculate_salt_marsh_density_array(lat, 0.3)
-    marsh_20 = ccf.calculate_salt_marsh_density_array(lat, 0.2)
-    assert marsh_30['soil_c_mg_per_ha'] == pytest.approx(marsh_20['soil_c_mg_per_ha'] * 1.5)
-    assert (marsh_30['agb_c_mg_per_ha'] == marsh_20['agb_c_mg_per_ha']).all()
+    with pytest.raises(ValueError, match='soil_depth_share == 1.0'):
+        ccf.calculate_salt_marsh_density_array(lat, 0.3, soc_arr=np.array([80.0, 90.0]))
 
 
 # ---------------------------------------------------------------------------
@@ -97,7 +95,8 @@ def test_the_soil_share_scales_soil_alone():
 # ---------------------------------------------------------------------------
 
 def test_salt_marsh_biomass_takes_the_tropical_boost_and_the_root_ratio():
-    d = ccf.calculate_salt_marsh_density_array(np.array([10.0, 30.0]), SOIL_DEPTH_SHARE)
+    d = ccf.calculate_salt_marsh_density_array(
+        np.array([10.0, 30.0]), soil_depth_share=1.0, soc_arr=np.array([70.0, 80.0]))
     # Tropical: 5 t/ha x 1.2 = 6 -> AGB C 2.7, BGB 6 x 2.5 = 15 t/ha -> C 6.15.
     assert d['agb_c_mg_per_ha'][0] == pytest.approx(6.0 * 0.45)
     assert d['bgb_c_mg_per_ha'][0] == pytest.approx(6.0 * 2.5 * 0.41)
@@ -106,15 +105,22 @@ def test_salt_marsh_biomass_takes_the_tropical_boost_and_the_root_ratio():
     assert d['bgb_c_mg_per_ha'][1] == pytest.approx(5.0 * 2.5 * 0.41)
 
 
-def test_salt_marsh_soc_raster_and_the_fallback_that_rises_with_latitude():
-    lat = np.array([10.0, 30.0, 40.0, 50.0])
-    # The 1 m bands 180, 220, 250 and 350 Mg C/ha, at 30 of 100 cm.
-    assert ccf.calculate_salt_marsh_density_array(lat, SOIL_DEPTH_SHARE)['soil_c_mg_per_ha'] \
-        == pytest.approx([54.0, 66.0, 75.0, 105.0])
-    d = ccf.calculate_salt_marsh_density_array(np.array([10.0]), SOIL_DEPTH_SHARE,
-                                               soc_arr=np.array([300.0]))
-    assert d['soil_c_mg_per_ha'][0] == pytest.approx(90.0)
-    assert d['total_c_mg_per_ha'][0] == pytest.approx(2.7 + 6.15 + 90.0)
+def test_salt_marsh_density_requires_maxwell_native_30cm_and_preserves_zero_vs_nan():
+    lat = np.array([10.0, 30.0, 50.0])
+    with pytest.raises(ValueError, match='required'):
+        ccf.calculate_salt_marsh_density_array(lat, soil_depth_share=1.0, soc_arr=None)
+    with pytest.raises(ValueError, match='soil_depth_share == 1.0'):
+        ccf.calculate_salt_marsh_density_array(lat, soil_depth_share=0.3, soc_arr=np.array([80.0, 90.0, 100.0]))
+    with pytest.raises(ValueError, match='shape'):
+        ccf.calculate_salt_marsh_density_array(lat, soil_depth_share=1.0, soc_arr=np.array([80.0]))
+    for bad in (np.array([50.0, -1.0, 80.0]), np.array([50.0, np.inf, 80.0])):
+        with pytest.raises(ValueError):
+            ccf.calculate_salt_marsh_density_array(lat, soil_depth_share=1.0, soc_arr=bad)
+    d = ccf.calculate_salt_marsh_density_array(
+        lat, soil_depth_share=1.0, soc_arr=np.array([0.0, 90.0, np.nan]))
+    assert d['soil_c_mg_per_ha'][0] == 0.0
+    assert d['soil_c_mg_per_ha'][1] == pytest.approx(90.0)
+    assert np.isnan(d['soil_c_mg_per_ha'][2])
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +445,9 @@ def test_combine_ecosystem_areas_and_stocks_without_seagrass_reports_zero_not_mi
 
 def test_storage_value_frame_prices_the_base_year_and_drops_regions_with_no_habitat():
     areas = pd.DataFrame({ID: [1, 2, 3],
+                          'mangrove_area_ha': [5.0, 3.0, 0.0],
+                          'salt_marsh_area_ha': [3.0, 0.0, 0.0],
+                          'seagrass_area_ha': [2.0, 2.0, 0.0],
                           'total_coastal_carbon_area_ha': [10.0, 5.0, 0.0]})
     prices = pd.DataFrame({'year': [2018, 2019], 'rental scc r2%': [12.0, 13.19]})
     value_frames = {
@@ -515,6 +524,9 @@ def test_gep_calculation_eez_only_and_one_row_per_country(tmp_path):
         ID: [1, 2, 3],
         'eemarine_r566_label': ['CHN_EEZ', 'NLD_EEZ', 'CHN_LAND'],
         'iso3_r250_label': ['CHN', 'NLD', 'CHN'],
+        'mangrove_area_ha': [5.0, 0.5, 5.0],
+        'salt_marsh_area_ha': [3.0, 0.3, 3.0],
+        'seagrass_area_ha': [2.0, 0.2, 2.0],
         'mangrove_total_c_stock_mg': [50.0, 5.0, 50.0],
         'salt_marsh_total_c_stock_mg': [30.0, 3.0, 30.0],
         'seagrass_total_c_stock_mg': [20.0, 2.0, 20.0],
@@ -544,11 +556,16 @@ def test_gep_calculation_eez_only_and_one_row_per_country(tmp_path):
                       'geometry': [box(0, 0, 1, 1), box(1, 0, 2, 1), box(2, 0, 3, 1)]},
                      crs='EPSG:4326').to_file(str(tmp_path / 'marine.gpkg'), driver='GPKG')
 
+    sm_stock = tmp_path / 'salt_marsh_carbon_stock_by_countries2019.csv'
+    (tmp_path / 'salt_marsh_carbon_stock_by_countries2019.csv.signature.json').write_text(
+        '{"signature": {"algorithm_tag": "test"}}'
+    )
     p = SimpleNamespace(run_this=True, cur_dir=str(tmp_path), results={},
                         input_dir=str(tmp_path / 'input'),
                         get_path=lambda *a, **k: '/resolved/' + '/'.join(a),
                         df_countries=pd.read_csv(tmp_path / 'ee_r264_correspondence.csv'),
                         mangrove_storage_value_path=str(tmp_path / 'mangrove_storage_value.csv'),
+                        salt_marsh_carbon_stock_path=str(sm_stock),
                         salt_marsh_storage_value_path=str(tmp_path / 'salt_marsh_storage_value.csv'),
                         seagrass_storage_value_path=str(tmp_path / 'seagrass_storage_value.csv'),
                         combined_area_path=str(tmp_path / 'combined_areas.csv'),
@@ -567,13 +584,152 @@ def test_gep_calculation_eez_only_and_one_row_per_country(tmp_path):
     assert out.loc['CHN', 'coastal_carbon_gep'] == 200.0
     assert out.loc['NLD', 'coastal_carbon_gep'] == 20.0
     assert (out['coastal_carbon_gep'].index.value_counts() == 1).all()   # one row per iso3 country
-    assert list(out.reset_index().columns[-2:]) == ['year', 'coastal_carbon_gep']
+    assert list(out.reset_index().columns[-4:]) == [
+        'year', 'coastal_carbon_gep',
+        'coastal_carbon_gep_all_biomass_plus_covered_soil',
+        'coastal_carbon_complete',
+    ]
 
     # Stage-1 r566 detail written for csv + map gpkg (per-region values, never summed downstream).
     r566 = pd.read_csv(tmp_path / 'gep_by_country_base_year_r566.csv')
     assert r566.loc[r566['eemarine_r566_label'] == 'CHN_EEZ', 'coastal_carbon_storage_value'].item() == 200.0
     # The same frame valued on every row would be 420: the EEZ filter is what makes it 220.
     assert r566['coastal_carbon_storage_value'].sum() == 420.0
+
+
+def test_a_named_raster_that_is_missing_stops_the_run_and_an_empty_path_does_not(tmp_path):
+    p = SimpleNamespace(cur_dir=str(tmp_path))
+    for no_raster in ('', None):
+        assert cct._aligned_density_input(p, no_raster, 'aligned.tif', 'Rainfall') is None
+    with pytest.raises(FileNotFoundError, match='Rainfall: .*absent.tif'):
+        cct._aligned_density_input(p, str(tmp_path / 'absent.tif'), 'aligned.tif', 'Rainfall')
+
+
+def test_a_missing_koppen_map_stops_the_mangrove_task_before_any_burn(tmp_path, monkeypatch):
+    monkeypatch.setattr(cct, 'publish_inputs', lambda p: p)
+    burned = []
+    monkeypatch.setattr(cct, '_build_country_id_raster_if_needed', burned.append)
+    p = SimpleNamespace(cur_dir=str(tmp_path), run_this=1, mangrove_soc_path='',
+                        mangrove_koppen_path=str(tmp_path / 'absent_beck.tif'))
+    with pytest.raises(FileNotFoundError, match='Köppen-Geiger'):
+        cct.mangrove_carbon_stock(p)
+    assert burned == []
+
+
+def test_habitat_without_an_input_value_is_measured_in_counted_hectares():
+    """Cells: missing and counted (10 ha x 0.5), has a value, missing with no habitat, missing
+    outside every region."""
+    missing = ccf.habitat_ha_without_input(
+        np.array([[0.5, 1.0, 0.0, 1.0]]), np.array([[1, 1, 1, 0]]), np.full((1, 4), 10.0),
+        np.array([[np.nan, 2500.0, np.nan, np.nan]]))
+    assert missing == 5.0
+
+
+def test_salt_marsh_soil_is_configured_as_latitude_values_and_mangrove_uses_beck_v3(tmp_path):
+    from global_invest import utilities
+    p = SimpleNamespace(input_dir=str(tmp_path / 'input'), get_path=lambda *a, **k: '/resolved/' + '/'.join(a))
+    utilities.hydrate_es_parameters(p, 'coastal_carbon', log=lambda *a: None)
+    assert not hasattr(p, 'salt_marsh_soc_path')
+    assert not hasattr(p, 'precipitation_path')
+    assert p.mangrove_koppen_path.endswith('Beck_Koppen_Geiger_V3/1991_2020/koppen_geiger_0p00833333.tif')
+
+
+def test_mangrove_bgb_uses_beck_v3_code_groups_proxies_and_latitude_fallback():
+    # Cover every mapped group (1-3 -> 0.49; 4,5,6,7,9 -> 0.29; 11,12,14,15 -> 0.96),
+    # project proxies (8, 26 -> 0.96), NoData (0), and unmapped nonzero codes (10, 30).
+    codes = np.array([1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 14, 15, 8, 26, 0, 0, 10, 30], dtype=np.uint8)
+    lats = np.array([30, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 25, 10, 25], dtype=float)
+    expected_ratios = np.array([
+        0.49, 0.49, 0.49,
+        0.29, 0.29, 0.29, 0.29, 0.29,
+        0.96, 0.96, 0.96, 0.96,
+        0.96, 0.96,
+        0.49, 0.96, 0.49, 0.96,
+    ])
+    baseline = ccf.calculate_mangrove_density_array(lats, SOIL_DEPTH_SHARE)
+    # Also pass legacy precipitation_arr to verify Beck koppen_arr takes priority with no hidden substitution.
+    actual = ccf.calculate_mangrove_density_array(
+        lats, SOIL_DEPTH_SHARE, precipitation_arr=np.full_like(lats, 500.0), koppen_arr=codes)
+    np.testing.assert_array_equal(actual['agb_c_mg_per_ha'], baseline['agb_c_mg_per_ha'])
+    np.testing.assert_array_equal(actual['soil_c_mg_per_ha'], baseline['soil_c_mg_per_ha'])
+    expected_bgb_c = (actual['agb_c_mg_per_ha'] / ccf.MANGROVE_AGB_TO_C) * expected_ratios * ccf.MANGROVE_BGB_TO_C
+    np.testing.assert_allclose(actual['bgb_c_mg_per_ha'], expected_bgb_c)
+
+
+def test_sample_beck_classes_handles_5km_boundary_cosine_latitude_and_antimeridian():
+    transform = rasterio.transform.from_origin(-180, 90, 1 / 120, 1 / 120)
+    with rasterio.io.MemoryFile() as mem, mem.open(
+            driver='GTiff', width=43200, height=21600, count=1, dtype='uint8',
+            crs='EPSG:4326', nodata=0, transform=transform, tiled=True, sparse_ok=True) as grid:
+        # Equator row 10800: code 4 at col 0, code 1 at col 1.
+        grid.write(np.array([[4, 1]], dtype='uint8'), 1,
+                   window=rasterio.windows.Window(0, 10800, 2, 1))
+        # High-latitude row 3600 (lat ~ 60 deg N, cos(60) = 0.5): 6 cells east = ~2.78 km < 5 km.
+        grid.write(np.array([[15]], dtype='uint8'), 1,
+                   window=rasterio.windows.Window(100, 3600, 1, 1))
+        lon, lat = transform * (
+            np.array([0.5, 1.5, 2.5, 7.5, 43199.5, 106.5]),
+            np.array([10800.5, 10800.5, 10800.5, 10800.5, 10800.5, 3600.5]),
+        )
+        codes, filled = cct._sample_beck_classes(grid, lon, lat)
+        np.testing.assert_array_equal(codes, [4, 1, 1, 0, 4, 15])
+        np.testing.assert_array_equal(filled, [False, False, True, False, True, True])
+
+
+def test_gep_calculation_invalidates_stale_r566_and_keeps_non_eez_countries_at_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(cct, 'publish_inputs', lambda p: (setattr(p, 'results', {}) or p))
+    pd.DataFrame({
+        ID: [1, 2],
+        'eemarine_r566_label': ['CHN_EEZ', 'NLD_EEZ'],
+        'iso3_r250_label': ['CHN', 'NLD'],
+        'mangrove_area_ha': [10.0, 0.0], 'salt_marsh_area_ha': [0.0, 0.0], 'seagrass_area_ha': [0.0, 0.0],
+        'mangrove_total_c_stock_mg': [50.0, 0.0], 'salt_marsh_total_c_stock_mg': [0.0, 0.0],
+        'seagrass_total_c_stock_mg': [0.0, 0.0], 'total_coastal_carbon_area_ha': [10.0, 0.0],
+    }).to_csv(tmp_path / 'combined_areas.csv', index=False)
+    pd.DataFrame({'year': [2019], 'p': [13.185088586933462]}).to_excel(
+        tmp_path / 'carbon_prices.xlsx', index=False)
+    for eco, vals in (('mangrove', [100.0, 0.0]), ('salt_marsh', [0.0, 0.0]), ('seagrass', [0.0, 0.0])):
+        pd.DataFrame({ID: [1, 2], f'{eco}_storage_value': vals}).to_csv(
+            tmp_path / f'{eco}_storage_value.csv', index=False)
+    # Include CHE (landlocked, no EEZ row) alongside CHN and NLD (zero stock).
+    pd.DataFrame({
+        'ee_r264_label': ['CHN', 'NLD', 'CHE'],
+        'iso3_r250_label': ['CHN', 'NLD', 'CHE'],
+        'iso3_r250_name': ['China', 'Netherlands', 'Switzerland'],
+        'continent': ['Asia', 'Europe', 'Europe'],
+    }).to_csv(tmp_path / 'ee_r264_correspondence.csv', index=False)
+    gpd.GeoDataFrame({ID: [1, 2], 'geometry': [box(0, 0, 1, 1), box(1, 0, 2, 1)]},
+                     crs='EPSG:4326').to_file(str(tmp_path / 'marine.gpkg'), driver='GPKG')
+
+    sm_stock = tmp_path / 'salt_marsh_carbon_stock_by_countries2019.csv'
+    (tmp_path / 'salt_marsh_carbon_stock_by_countries2019.csv.signature.json').write_text(
+        '{"signature": {"algorithm_tag": "test"}}'
+    )
+    p = SimpleNamespace(
+        run_this=True, cur_dir=str(tmp_path), results={}, input_dir=str(tmp_path / 'input'),
+        gep_base_year=2019, gep_regions_id_col=ID,
+        mangrove_storage_value_path=str(tmp_path / 'mangrove_storage_value.csv'),
+        salt_marsh_carbon_stock_path=str(sm_stock),
+        salt_marsh_storage_value_path=str(tmp_path / 'salt_marsh_storage_value.csv'),
+        seagrass_storage_value_path=str(tmp_path / 'seagrass_storage_value.csv'),
+        combined_area_path=str(tmp_path / 'combined_areas.csv'),
+        gep_price_input_path=str(tmp_path / 'carbon_prices.xlsx'), gep_price_convention='p',
+        gep_regions_input_path=str(tmp_path / 'marine.gpkg'),
+        df_countries_csv_path=str(tmp_path / 'ee_r264_correspondence.csv'),
+    )
+    first_total = cct.gep_calculation(p)
+    assert first_total == pytest.approx(100.0)
+    out1 = pd.read_csv(tmp_path / 'gep_by_country_base_year.csv').set_index('iso3_r250_label')
+    assert len(out1) == 3
+    assert out1.loc['CHE', 'coastal_carbon_gep'] == 0.0  # non-EEZ country retained at zero, not dropped
+
+    # Mutate upstream mangrove_storage_value (changes size/mtime in light_inputs): r566 MUST recompute.
+    pd.DataFrame({ID: [1, 2], 'mangrove_storage_value': [80.0, 0.0]}).to_csv(
+        tmp_path / 'mangrove_storage_value.csv', index=False)
+    second_total = cct.gep_calculation(p)
+    assert second_total == pytest.approx(80.0)
+    r566 = pd.read_csv(tmp_path / 'gep_by_country_base_year_r566.csv')
+    assert r566.loc[r566['eemarine_r566_label'] == 'CHN_EEZ', 'coastal_carbon_storage_value'].item() == pytest.approx(80.0)
 
 
 def test_es_config_and_parameters_rows_hydrate_coastal_carbon(tmp_path):
@@ -597,3 +753,345 @@ def test_es_config_and_parameters_rows_hydrate_coastal_carbon(tmp_path):
     assert (p.seagrass_biomass_c_mg_per_ha, p.seagrass_agb_fraction, p.seagrass_soil_c_mg_per_ha) \
         == (1.55, 0.3, 24.2)
     assert not hasattr(p, 'seagrass_vector_path')
+
+
+def test_exact_tile_coverage_handles_full_partial_overlap_and_invalid_orientation():
+    tr = rasterio.transform.from_origin(0.0, 2.0, 1.0, 1.0)
+    gdf = gpd.GeoDataFrame(
+        geometry=[
+            box(0.0, 1.0, 1.0, 2.0),
+            box(1.0, 1.0, 1.5, 2.0), box(1.0, 1.0, 1.5, 2.0),
+            box(0.0, 0.5, 0.5, 1.0), box(0.5, 0.0, 1.0, 0.5),
+            box(5.0, 5.0, 6.0, 6.0),
+        ], crs='EPSG:4326')
+    cov = ccf.exact_tile_coverage(gdf.geometry.to_numpy(), gdf.sindex, tr, n_rows=2, n_cols=2)
+    assert cov[0, 0] == pytest.approx(1.0, abs=1e-6)
+    assert cov[0, 1] == pytest.approx(0.5, abs=1e-6)
+    assert cov[1, 0] == pytest.approx(0.5, abs=1e-6)
+    assert cov[1, 1] == 0.0
+    for bad_tr in (
+        rasterio.transform.Affine(1.0, 0.1, 0.0, 0.0, -1.0, 2.0),
+        rasterio.transform.Affine(-1.0, 0.0, 2.0, 0.0, -1.0, 2.0),
+        rasterio.transform.Affine(1.0, 0.0, 0.0, 0.0, 1.0, 0.0),
+    ):
+        with pytest.raises(ValueError, match='north-up'):
+            ccf.exact_tile_coverage(gdf.geometry.to_numpy(), gdf.sindex, bad_tr, n_rows=2, n_cols=2)
+
+
+def test_covering_window_bounds_includes_fractional_far_edge_and_clips_to_raster():
+    tr = rasterio.transform.from_origin(0.0, 10.0, 1.0, 1.0)
+    # Fractional bounds (0.8, 7.9, 1.2, 9.2) span cols [0..2) and rows [0..3) -> 2x3 pixels.
+    win = ccf.covering_window_bounds((0.8, 7.9, 1.2, 9.2), tr, height=10, width=10)
+    assert win == (0, 0, 2, 3)
+    # Bounds extending outside raster clip safely to raster dimensions.
+    assert ccf.covering_window_bounds((-2.0, -1.0, 1.1, 12.0), tr, height=10, width=10) == (0, 0, 2, 10)
+    assert ccf.covering_window_bounds((12.0, 1.0, 13.0, 2.0), tr, height=10, width=10) is None
+
+
+def test_exact_parent_cell_soil_partition_non_nesting_sliver_zero_and_nan():
+    # Non-nesting 0.4-wide subpixels: left 0.4 has 100.0, middle 0.4 has valid 0.0, right 0.2 has NaN.
+    cell_marsh = box(0.0, 0.0, 1.0, 1.0)
+    mtr = rasterio.transform.from_origin(0.0, 1.0, 0.4, 1.0)
+    marr = np.array([[100.0, 0.0, np.nan]], dtype=np.float32)
+    sup_ha, unsup_ha, soil_mg = ccf.exact_parent_cell_soil_partition(cell_marsh, 10.0, marr, mtr)
+    assert sup_ha == pytest.approx(8.0, abs=1e-6)
+    assert unsup_ha == pytest.approx(2.0, abs=1e-6)
+    assert soil_mg == pytest.approx(400.0, abs=1e-6)
+
+    # Tiny real unsupported sliver (1e-4 of cell) must remain unsupported, not snapped to 0.
+    sliver_tr = rasterio.transform.from_origin(0.0, 1.0, 0.9999, 1.0)
+    sup2, unsup2, _ = ccf.exact_parent_cell_soil_partition(cell_marsh, 10.0, np.array([[50.0]], dtype=np.float32), sliver_tr)
+    assert unsup2 == pytest.approx(0.001, abs=1e-6) and sup2 < 10.0
+
+
+def test_strict_series_sum_and_end_to_end_missing_soil_propagation():
+    assert np.isnan(ccf.strict_series_sum(pd.Series([10.0, np.nan])))
+    assert np.isnan(ccf.strict_series_sum(pd.Series([np.nan, np.nan])))
+    assert ccf.strict_series_sum(pd.Series([10.0, 5.0])) == pytest.approx(15.0)
+
+    sums = {
+        'target_ha': np.array([0.0, 10.0, 10.0, 0.0]),
+        'supported_soil_ha': np.array([0.0, 0.0, 10.0, 0.0]),
+        'unsupported_soil_ha': np.array([0.0, 10.0, 0.0, 0.0]),
+        'agb': np.array([0.0, 20.0, 20.0, 0.0]),
+        'bgb': np.array([0.0, 50.0, 50.0, 0.0]),
+        'soil_covered': np.array([0.0, 0.0, 900.0, 0.0]),
+    }
+    sm_stock = ccf.salt_marsh_stock_by_region_frame([1, 2, 3], sums, ID)
+    mg_stock = pd.DataFrame({ID: [1, 2, 3], 'mangrove_agb_c_total_mg': [10.0, 10.0, 0.0],
+                             'mangrove_bgb_c_total_mg': [5.0, 5.0, 0.0], 'mangrove_soil_c_total_mg': [85.0, 85.0, 0.0],
+                             'mangrove_total_c_stock_mg': [100.0, 100.0, 0.0]})
+    sg_stock = pd.DataFrame({ID: [1, 2, 3], 'seagrass_agb_c_total_mg': [0.0, 0.0, 0.0],
+                             'seagrass_bgb_c_total_mg': [0.0, 0.0, 0.0], 'seagrass_soil_c_total_mg': [0.0, 0.0, 0.0],
+                             'seagrass_total_c_stock_mg': [0.0, 0.0, 0.0]})
+    area_frames = {
+        'mangrove': pd.DataFrame({ID: [1, 2, 3], 'area_ha': [5.0, 5.0, 0.0]}),
+        'salt_marsh': pd.DataFrame({ID: [1, 2, 3], 'area_ha': [10.0, 10.0, 0.0]}),
+        'seagrass': pd.DataFrame({ID: [1, 2, 3], 'area_ha': [0.0, 0.0, 0.0]}),
+    }
+    df_regions = pd.DataFrame({
+        ID: [1, 2, 3],
+        'eemarine_r566_label': ['BHS_EEZ', 'USA_EEZ', 'LND_EEZ'],
+        'iso3_r250_label': ['BHS', 'USA', 'LND'],
+    })
+    df_comb = ccf.combine_ecosystem_areas_and_stocks(
+        area_frames, {'mangrove': mg_stock, 'salt_marsh': sm_stock, 'seagrass': sg_stock}, df_regions, ID)
+    df_price = pd.DataFrame({'year': [2019], 'rental scc r2%': [10.0]})
+    sm_map = dict(ccf.stock_to_value_columns('salt_marsh'))
+    sm_map['salt_marsh_total_c_all_biomass_plus_covered_soil_mg'] = 'salt_marsh_storage_value_all_biomass_plus_covered_soil'
+    val_frames = {
+        'mangrove': ccf.apply_rental_price(mg_stock, ccf.stock_to_value_columns('mangrove'), 10.0, 2019, 'rental scc r2%'),
+        'salt_marsh': ccf.apply_rental_price(sm_stock, sm_map, 10.0, 2019, 'rental scc r2%'),
+        'seagrass': ccf.apply_rental_price(sg_stock, ccf.stock_to_value_columns('seagrass'), 10.0, 2019, 'rental scc r2%'),
+    }
+    df_gep = ccf.coastal_carbon_storage_value_frame(df_comb, df_price, val_frames, ID, 2019)
+    df_r264 = pd.DataFrame({'ee_r264_label': ['BHS', 'USA', 'LND'], 'iso3_r250_label': ['BHS', 'USA', 'LND']})
+    eez = ccf.eez_storage_value_by_iso3(df_gep)
+    out = ccf.collapse_to_iso3_r250(eez, df_r264, positive_area_iso3=['BHS', 'USA']).set_index('iso3_r250_label')
+    assert np.isnan(out.loc['BHS', 'value']) and bool(out.loc['BHS', 'coastal_carbon_complete']) is False
+    assert out.loc['BHS', 'coastal_carbon_storage_value_all_biomass_plus_covered_soil'] == pytest.approx(1700.0)
+    assert out.loc['USA', 'value'] == pytest.approx(10700.0) and bool(out.loc['USA', 'coastal_carbon_complete']) is True
+    assert out.loc['LND', 'value'] == 0.0 and bool(out.loc['LND', 'coastal_carbon_complete']) is True
+    with pytest.raises(ValueError, match='omitted'):
+        ccf.collapse_to_iso3_r250(eez, df_r264, positive_area_iso3=['BHS', 'USA', 'CUB'])
+
+
+def _build_synthetic_maxwell_archives(tmp_dir, tile_specs):
+    """Build tiny synthetic pred0_aoa.zip and GRID.zip for antimeridian validation tests."""
+    import hashlib
+    import zipfile
+    from rasterio.transform import from_origin
+
+    grid_rows = []
+    tif_paths = []
+    for spec in tile_specs:
+        name = spec['name']
+        suffix = name.replace('tidal_marsh_', '')
+        member = f'pred0_aoa/pred0_aoa_{suffix}.tif'
+        tif_file = tmp_dir / f'{suffix}.tif'
+        res = spec.get('res', 0.00027)
+        dtype = spec.get('dtype', 'float32')
+        nodata = spec.get('nodata', np.nan)
+        arr = spec['arr'].astype(dtype)
+        tr = from_origin(spec['raster_left'], spec['raster_top'], res, res)
+        with rasterio.open(
+            tif_file, 'w', driver='GTiff', height=arr.shape[0], width=arr.shape[1],
+            count=1, dtype=dtype, crs='EPSG:4326', transform=tr, nodata=nodata,
+        ) as dst:
+            dst.write(arr, 1)
+        tif_paths.append((member, tif_file))
+        grid_rows.append({'Name': name, 'geometry': box(*spec['grid_bounds'])})
+
+    pred_zip = tmp_dir / 'pred0_aoa.zip'
+    with zipfile.ZipFile(pred_zip, 'w') as zf:
+        for member, tif_file in tif_paths:
+            zf.write(tif_file, arcname=member)
+
+    grid_dir = tmp_dir / 'GRID'
+    grid_dir.mkdir(exist_ok=True)
+    gpd.GeoDataFrame(grid_rows, crs='EPSG:4326').to_file(grid_dir / 'TidalMarsh_Exports.shp')
+    grid_zip = tmp_dir / 'GRID.zip'
+    with zipfile.ZipFile(grid_zip, 'w') as zf:
+        for p in sorted(grid_dir.iterdir()):
+            zf.write(p, arcname=f'GRID/{p.name}')
+
+    def _md5(p):
+        return hashlib.md5(p.read_bytes()).hexdigest()
+
+    return str(pred_zip), str(grid_zip), _md5(pred_zip), _md5(grid_zip)
+
+
+def test_maxwell_antimeridian_wrap_validation_and_rejection(tmp_path):
+    res = 0.00027
+    arr = np.full((10, 10), 100.0, dtype=np.float32)
+    span = 10 * res  # 0.0027 deg
+
+    # Positive case: 170E tile with tiny overhang + 180W tile wrapped at +180..+180+span
+    d_ok = tmp_path / 'ok'
+    d_ok.mkdir()
+    pz, gz, pm, gm = _build_synthetic_maxwell_archives(d_ok, [
+        {
+            'name': 'tidal_marsh_170E_50N',
+            'raster_left': 180.0 - span + 0.0001, 'raster_top': 50.0 + span,
+            'grid_bounds': (180.0 - span, 50.0, 180.0, 50.0 + span), 'arr': arr, 'res': res,
+        },
+        {
+            'name': 'tidal_marsh_180W_50N',
+            'raster_left': 180.0 - 0.0001, 'raster_top': 50.0 + span,
+            'grid_bounds': (-180.0, 50.0, -180.0 + span, 50.0 + span), 'arr': arr, 'res': res,
+        },
+    ])
+    tgdf = cct._validate_maxwell_v2_archive(pz, gz, pm, gm)
+    by_name = tgdf.set_index('name')
+    assert by_name.loc['tidal_marsh_170E_50N', 'lon_shift'] == 0.0
+    assert by_name.loc['tidal_marsh_180W_50N', 'lon_shift'] == -360.0
+    b_180w = by_name.loc['tidal_marsh_180W_50N', 'footprint'].bounds
+    assert b_180w[0] == pytest.approx(-180.0)
+    assert b_180w[2] == pytest.approx(-180.0 + span - 0.0001)
+    assert by_name.loc['tidal_marsh_170E_50N', 'footprint'].bounds[2] == pytest.approx(180.0)
+
+    # Negative 1: unrelated non-antimeridian offset (+0.01 deg) MUST fail
+    d_bad_off = tmp_path / 'bad_off'
+    d_bad_off.mkdir()
+    pz, gz, pm, gm = _build_synthetic_maxwell_archives(d_bad_off, [{
+        'name': 'tidal_marsh_170E_50N',
+        'raster_left': 170.01, 'raster_top': 50.0 + span,
+        'grid_bounds': (170.0, 50.0, 170.0 + span, 50.0 + span), 'arr': arr, 'res': res,
+    }])
+    with pytest.raises(ValueError, match='Strict tile-bounds mismatch'):
+        cct._validate_maxwell_v2_archive(pz, gz, pm, gm)
+
+    # Negative 2: wrapped tile with residual >1e-3 deg error after -360 shift MUST fail
+    d_bad_wrap = tmp_path / 'bad_wrap'
+    d_bad_wrap.mkdir()
+    pz, gz, pm, gm = _build_synthetic_maxwell_archives(d_bad_wrap, [{
+        'name': 'tidal_marsh_180W_50N',
+        'raster_left': 180.01, 'raster_top': 50.0 + span,
+        'grid_bounds': (-180.0, 50.0, -180.0 + span, 50.0 + span), 'arr': arr, 'res': res,
+    }])
+    with pytest.raises(ValueError, match='Strict tile-bounds mismatch'):
+        cct._validate_maxwell_v2_archive(pz, gz, pm, gm)
+
+    # Negative 3: genuine overlapping tiles MUST fail duplicate/overlap guard
+    d_ov = tmp_path / 'overlap'
+    d_ov.mkdir()
+    pz, gz, pm, gm = _build_synthetic_maxwell_archives(d_ov, [
+        {
+            'name': 'tidal_marsh_10E_50N',
+            'raster_left': 10.0, 'raster_top': 50.0 + span,
+            'grid_bounds': (10.0, 50.0, 10.0 + span, 50.0 + span), 'arr': arr, 'res': res,
+        },
+        {
+            'name': 'tidal_marsh_10E_50N_b',
+            'raster_left': 10.0 + span / 2.0, 'raster_top': 50.0 + span,
+            'grid_bounds': (10.0 + span / 2.0, 50.0, 10.0 + 1.5 * span, 50.0 + span), 'arr': arr, 'res': res,
+        },
+    ])
+    with pytest.raises(ValueError, match='Positive overlap area'):
+        cct._validate_maxwell_v2_archive(pz, gz, pm, gm)
+
+    # Negative 4: bad metadata (int16 dtype) MUST fail
+    d_meta = tmp_path / 'bad_meta'
+    d_meta.mkdir()
+    pz, gz, pm, gm = _build_synthetic_maxwell_archives(d_meta, [{
+        'name': 'tidal_marsh_10E_50N',
+        'raster_left': 10.0, 'raster_top': 50.0 + span,
+        'grid_bounds': (10.0, 50.0, 10.0 + span, 50.0 + span),
+        'arr': np.ones((10, 10), dtype=np.int16), 'res': res, 'dtype': 'int16', 'nodata': -9999,
+    }])
+    with pytest.raises(ValueError, match='Invalid CRS, orientation, square res, dtype, or nodata'):
+        cct._validate_maxwell_v2_archive(pz, gz, pm, gm)
+
+
+def test_maxwell_antimeridian_pixel_window_mapping_and_conservation(tmp_path):
+    """Verify -360 shifted Affine maps [-180, -170] polygons to exact pixel columns with area conservation."""
+    res = 0.00027
+    # 10x10 tile wrapped at [180.0 - 0.5*res, 180.0 + 9.5*res]; after -360 shift: [-180.0 - 0.5*res, -180.0 + 9.5*res]
+    arr = np.full((10, 10), 200.0, dtype=np.float32)
+    arr[:, :5] = 100.0  # west 5 cols = 100 Mg C/ha, east 5 cols = 200 Mg C/ha
+    arr[0, 5] = np.nan  # one missing pixel in east half
+    pz, gz, pm, gm = _build_synthetic_maxwell_archives(tmp_path, [{
+        'name': 'tidal_marsh_180W_50N',
+        'raster_left': 180.0 - 0.5 * res, 'raster_top': 50.0 + 10 * res,
+        'grid_bounds': (-180.0, 50.0, -180.0 + 9.5 * res, 50.0 + 10 * res),
+        'arr': arr, 'res': res,
+    }])
+    tgdf = cct._validate_maxwell_v2_archive(pz, gz, pm, gm)
+    row = tgdf.iloc[0]
+    lon_shift = float(row['lon_shift'])
+    assert lon_shift == -360.0
+
+    # Query a polygon strictly inside cols 1..4 (west half, all 100.0) and a polygon spanning cols 4..6 (mixed 100, 200, NaN)
+    with rasterio.open(row['vsi']) as t_src:
+        t_tr = rasterio.Affine(
+            t_src.transform.a, t_src.transform.b, t_src.transform.c + lon_shift,
+            t_src.transform.d, t_src.transform.e, t_src.transform.f,
+        )
+        # Polygon in west half: [-180.0 + 0.5*res, -180.0 + 3.5*res] x [50.0 + 5*res, 50.0 + 8*res] -> cols 1..3
+        poly_west = box(-180.0 + 0.5 * res, 50.0 + 5 * res, -180.0 + 3.5 * res, 50.0 + 8 * res)
+        wb = ccf.covering_window_bounds(poly_west.bounds, t_tr, t_src.height, t_src.width)
+        mwin = rasterio.windows.Window(*wb)
+        marr = t_src.read(1, window=mwin)
+        wtr_m = t_src.window_transform(mwin)
+        mtr = rasterio.Affine(wtr_m.a, wtr_m.b, wtr_m.c + lon_shift, wtr_m.d, wtr_m.e, wtr_m.f)
+        s_ha, u_ha, s_mg = ccf.exact_parent_cell_soil_partition(poly_west, 9.0, marr, mtr)
+        assert s_ha == pytest.approx(9.0, abs=1e-12)
+        assert u_ha == pytest.approx(0.0, abs=1e-12)
+        assert s_mg == pytest.approx(900.0, abs=1e-9)
+
+        # Polygon on row 0 spanning cols 4 (100.0) and 5 (NaN): 50% supported (100.0), 50% unsupported
+        poly_mix = box(-180.0 + 3.5 * res, 50.0 + 9 * res, -180.0 + 5.5 * res, 50.0 + 10 * res)
+        wb2 = ccf.covering_window_bounds(poly_mix.bounds, t_tr, t_src.height, t_src.width)
+        mwin2 = rasterio.windows.Window(*wb2)
+        marr2 = t_src.read(1, window=mwin2)
+        wtr_m2 = t_src.window_transform(mwin2)
+        mtr2 = rasterio.Affine(wtr_m2.a, wtr_m2.b, wtr_m2.c + lon_shift, wtr_m2.d, wtr_m2.e, wtr_m2.f)
+        s_ha2, u_ha2, s_mg2 = ccf.exact_parent_cell_soil_partition(poly_mix, 4.0, marr2, mtr2)
+        assert s_ha2 == pytest.approx(2.0, abs=1e-12)
+        assert u_ha2 == pytest.approx(2.0, abs=1e-12)
+        assert s_ha2 + u_ha2 == pytest.approx(4.0, abs=1e-12)
+        assert s_mg2 == pytest.approx(200.0, abs=1e-9)
+
+
+def test_salt_marsh_area_identity_region15_float64_roundoff_passes():
+    """Observed v4 region 15 residual (4.8e-9 ha, 5.85e-15 rel) passes tight float64 bound."""
+    rid = 15
+    target = 820212.6604178678
+    sup = 800000.0
+    unsup = 20212.6604178726
+    sums = {
+        'target_ha': {rid: target},
+        'supported_soil_ha': {rid: sup},
+        'unsupported_soil_ha': {rid: unsup},
+        'agb': {rid: 100.0},
+        'bgb': {rid: 200.0},
+        'soil_covered': {rid: 300.0},
+    }
+    df = ccf.salt_marsh_stock_by_region_frame([rid], sums, ID)
+    assert len(df) == 1
+    assert bool(df.loc[0, 'salt_marsh_soil_complete']) is False
+    assert np.isnan(df.loc[0, 'salt_marsh_soil_c_total_mg'])
+
+
+def test_salt_marsh_area_identity_one_square_meter_error_fails():
+    """A 1e-4 ha (1 m^2) mismatch fails loudly (would be missed by blind 1e-9 * target_ha)."""
+    rid = 15
+    target = 820212.6604178678
+    sums = {
+        'target_ha': {rid: target},
+        'supported_soil_ha': {rid: target - 1e-4},
+        'unsupported_soil_ha': {rid: 0.0},
+        'agb': {rid: 100.0},
+        'bgb': {rid: 200.0},
+        'soil_covered': {rid: 300.0},
+    }
+    with pytest.raises(ValueError, match='Area identity failed'):
+        ccf.salt_marsh_stock_by_region_frame([rid], sums, ID)
+
+
+def test_salt_marsh_small_real_unsupported_sliver_stays_missing_not_zero():
+    """Even 0.01 ha (one 10 m pixel) unsupported in an 820,212 ha region stays NaN, never zero."""
+    rid = 15
+    target = 820212.66
+    unsup = 0.01
+    sup = target - unsup
+    sums = {
+        'target_ha': {rid: target},
+        'supported_soil_ha': {rid: sup},
+        'unsupported_soil_ha': {rid: unsup},
+        'agb': {rid: 100.0},
+        'bgb': {rid: 200.0},
+        'soil_covered': {rid: 300.0},
+    }
+    df = ccf.salt_marsh_stock_by_region_frame([rid], sums, ID)
+    assert bool(df.loc[0, 'salt_marsh_soil_complete']) is False
+    assert np.isnan(df.loc[0, 'salt_marsh_soil_c_total_mg'])
+    assert np.isnan(df.loc[0, 'salt_marsh_total_c_stock_mg'])
+
+
+def test_salt_marsh_raster_reference_allclose_tight_tolerance():
+    """Tightened rtol=1e-12, atol=1e-9 catches a 1.0 ha mismatch that default rtol=1e-5 hides."""
+    ref = np.array([0.0, 820212.66], dtype=np.float64)
+    broken = np.array([0.0, 820211.66], dtype=np.float64)
+    assert np.allclose(broken, ref, atol=1e-6)
+    assert not np.allclose(broken, ref, rtol=1e-12, atol=1e-9)
