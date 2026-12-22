@@ -33,25 +33,27 @@ carry no subsidy figure. In the raw table (4,732 rows), CWoN's `FAOEconRent` equ
 4,648 rows where a rent can be compared. The other 84 have no rent. Using the two cost parts in
 place of their total moves no country's result by more than $17.62.
 
-Each year's rent is converted to 2019 USD with the country's CPI, $R^{2019}_{i,t} = R_{i,t}
-\times 100 / CPI_{i,t}$, which is the write-up's equation 3.
-
-The source does not state what the "2018" in `FAO_landval2018` means. Over 2005–2017 its
-ratio to `FAO_landval` is constant within each country (median 1.054, range 0.53 to 1.54, 1.150
-for the United States), and in 2018 it is exactly 1. A constant ratio does not establish the
-price basis, which stays unverified. It does leave a level step at 2018 inside the trend window
-for every country whose factor differs from 1. This is open with the author.
+All rent components are supplied in constant 2018 US dollars, as confirmed by the author.
+CWoN's `Do/fisheries.do` separately supports this basis for its private-rent series. For every observation year, the country's rent is
+converted to 2019 dollars using $R^{2019}_{i,t} = R_{i,t} \times 100 / CPI_{i,2018}$, where
+$CPI_{i,2018}$ is the country's 2018 CPI in the index with $2019 = 100$. Missing CPI uses the
+existing source-year cross-country mean convention. The existing country OLS trend is fitted to the
+converted series over 2009--2018. The previous year-by-year inflation adjustment
+($100 / CPI_{i,t}$) is superseded. Historical conditional totals are not accepted replacement
+results.
 
 ## CPI gaps
 
-A missing country CPI takes that year's cross-country mean, the author's convention. Over
-2009–2019, 370 country-years in 37 countries are missing. 270 of them, in 27 countries, fall in
-the 2009–2018 rent window.
+A missing country CPI takes the source year's cross-country mean, following the author's
+imputation convention. Only the 2018 CPI factor enters this conversion; observation-year
+CPI gaps no longer change separate years of the rent series.
 
 ## Exclusions
 
 As in the author's script, Cyprus (CYP), Saint Martin (MAF) and the West Bank and Gaza (PSE)
-are dropped, along with Curaçao's 2009 and 2010 rents.
+are dropped, along with Curaçao's 2009 and 2010 rents. The first three carry no rent in the source, so
+dropping them changes nothing. Curaçao's two dropped rents are zeros, and its catch starts in 2011.
+The write-up does not state these exclusions.
 
 ## Projection to 2019
 
@@ -67,20 +69,20 @@ those years, so the estimate is the country's own OLS line at 2019. With all ten
 $\bar{t}_i$ is 2013.5, the fixed midpoint of the author's code and the write-up's equation 6, and
 165 of the 166 countries with a trend have all ten.
 
-Curaçao has eight (2011–2018), so its mean year is 2014.5. The author's fixed midpoint projects
-it one year past its own line, to \$57,457,120.86. The library publishes the line's value,
-\$54,236,503.46, \$3,220,617.40 (one slope) lower and 0.011% of the total. No other country
-changes. The trend table carries `mean_year` for every country.
+Curaçao has eight years (2011–2018), so its mean year is 2014.5. The library evaluates
+its own fitted line at 2019, giving \$53,824,724.90 after the fixed 2018-to-2019 conversion.
+The authors' Results contain \$57,457,123; this difference includes both the older inflation
+treatment and their fixed-midpoint projection. The trend table carries `mean_year`.
 
 ## Floor and missing values
 
-A negative projection is floored at zero, which applies to 58 countries. This follows the
+A negative projection is floored at zero, which applies to 69 countries. This follows the
 author's script, although the write-up does not state the floor.
 
 A country CWoN does not cover stays missing, never zero. A country with fewer than two years in
 the window also stays missing, though none has fewer at present.
 
-The Channel Islands (CWoN code CHI, $8,384,331.06) have no row on the account's 250-country
+The Channel Islands (CWoN code CHI) have no row on the account's 250-country
 list and are not published.
 
 ## Valuation
@@ -91,34 +93,45 @@ $$
 GEP_i = \max\left(\widehat{R}_{i,2019},\, 0\right).
 $$
 
-The total is $28,993,461,978.08: 107 countries positive, 58 zero and 85 missing.
+The corrected local total is $22,737,423,943.69: 96 countries positive, 69 zero and 85 missing.
 
 ## Coverage
 
 The published table is one row for each of the account's 250 countries, base year 2019, in
-constant 2019 USD. Of the 250, 107 carry a value, 58 are computed zeros, and 85 rows are
+constant 2019 USD. Of the 250, 96 are positive, 69 are computed zeros, and 85 rows are
 missing, kept as missing rather than zero because CWoN carries no rent for those countries. A
 zero means the computation returned zero. A missing row means the data to compute one is absent.
 
 ## Reproduction
 
-The published table reproduces the author's saved output within $17.62 per country for every
-country but Curaçao, whose value is the author's minus one slope, as above. Before the Curaçao
-correction an independent rebuild from the raw tables matched within $33.21 in total, with
-identical missing masks. The residual is the rent column, `FAOEconRent` against the rent rebuilt
-from its parts. This establishes fidelity to the author's computation, apart from the one
-corrected country. It is not a scientific validation of the rent approach.
+The corrected library total is \$22,737,423,943.69 versus \$28,996,682,632 in the
+authors' Results, a decrease of \$6,259,258,688.31. The preserved previous library total
+was \$28,993,461,978.08. The conversion changes values and fitted trends; 11 previously
+positive country estimates become zero under the unchanged zero floor. The same 85
+countries remain missing. An independent calculation from the original source tables
+matches every corrected country value within \$0.001 and reproduces missingness exactly.
+The authors' Results have not been edited.
 
 ## Source
 
-- The write-up is `Fish_Provision_Commercial.docx`, Drive `1CAt6w0DFgWRJFx_9_v6DBKqjq4JUQJPS`,
-  modified 2026-10-27T20:37:33Z, md5 `4b5fb036ea1fdfd70bb2a63261f028aa`. It still carries open
-  tracked suggestions, including the subsidy term in its equation 2 and the λ = 1 statement.
-- The author code is `lifengren95/gep_fisheries` at
+- The write-up is `Fish_Provision_Commercial.docx`, Drive `1neq8EgW2WfMuvvSdS2tQhil3rFZllVoc`,
+  modified 2026-11-08T18:55:42Z, md5 `13abc708b2661bbc0e7f0854ee57c6c4`. It has no tracked changes and
+  is marked complete.
+- The author code is `lifengren95/gep_commercial_capture_fisheries` at
   `2f7148dcbe9de056b0109d1ababba7b31c2c57d8`.
 - The library code is `fisheries_functions.py` (`clean_cwon_cpi` through
   `commfish_gep_by_country`), together with the `fisheries_rent_trends` and `gep_calculation`
   tasks.
+
+## What is open
+
+- `EconRent_Analysis_AllYears.dta` has no generating script in the CWoN package. The constant-2018
+  USD basis is established by author confirmation and corroborated for the private-rent series by
+  `Do/fisheries.do`, and the fixed `2018 -> 2019` CPI conversion is now applied.
+- Four implementation conventions not stated in the shared write-up remain to be aligned in the
+  shared text: negative projections floored at zero (the corrected table has 96 positive, 69 zero,
+  and 85 missing countries), missing subsidies treated as zero, missing 2018 CPI filled with the
+  2018 cross-country mean, and Curaçao's eight-year window instead of ten.
 
 # Subsistence fisheries GEP
 

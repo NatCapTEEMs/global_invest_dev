@@ -195,9 +195,26 @@ def clean_cwon_econ_rent(rent_df):
     return df[['year', 'wb_code', 'econ_rent']].copy()
 
 
-def deflate_rent_to_2019usd(rent_df, cpi_df):
-    """Real 2019-USD economic rent: nominal rent / cpi2019 x 100."""
-    df = rent_df.merge(cpi_df, on=['wb_code', 'year'], how='left')
+FISHERIES_SOURCE_PRICE_YEAR = 2018
+
+
+def deflate_rent_to_2019usd(rent_df, cpi_df,
+                           source_price_year=FISHERIES_SOURCE_PRICE_YEAR):
+    """Convert constant-source-year rent to 2019 USD with one factor per country.
+
+    The supplied rent components are constant 2018 USD, as confirmed by the
+    author. Observation years remain unchanged for the subsequent trend fit.
+    CPI is already rebased to 2019=100 and missing entries are filled upstream.
+    A country without a source-year CPI remains missing; duplicate country
+    factors fail rather than multiply the rent rows.
+    """
+    factors = cpi_df.loc[cpi_df['year'] == source_price_year,
+                         ['wb_code', 'cpi2019']]
+    if factors.empty:
+        raise ValueError('No CPI records for the supplied source price year')
+    if (factors['cpi2019'].dropna() <= 0).any():
+        raise ValueError('CPI conversion factors must be positive')
+    df = rent_df.merge(factors, on='wb_code', how='left', validate='many_to_one')
     df['resrent_2019usd'] = df['econ_rent'] / df['cpi2019'] * 100
     return df
 

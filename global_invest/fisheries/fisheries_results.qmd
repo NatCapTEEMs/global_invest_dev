@@ -58,7 +58,7 @@ total_fisheries_value = df['fisheries_gep'].sum()
 p.gep_by_country_base_year_table = df[['iso3_r250_name', 'fisheries_gep']]
 ```
 
-The analysis estimates a commercial capture-fisheries GEP of $`{python} f"{total_fisheries_value:,.0f}"` for the base year (`{python} f"{int(p.gep_base_year)}"`). The estimate follows the CWoN method: FAO-based economic rent per country from the CWoN 2024 reproducibility package, converted to 2019 USD with the country's CPI (rent × 100 / CPI, with 2019 = 100), extrapolated to 2019 by each country's own 2009–2018 trend and floored at zero. The price basis of the input landed value (`FAO_landval2018`) is unverified, so the CPI step is the implemented conversion, not a confirmed move from a known price year. Countries without CWoN rent data carry no value rather than zero, because no data is not zero rent.
+The analysis estimates a commercial capture-fisheries GEP of $`{python} f"{total_fisheries_value:,.0f}"` for the base year (`{python} f"{int(p.gep_base_year)}"`). The library computes FAO-based economic rent from the CWoN 2024 inputs, including the agreed subsidy deduction. Lifeng confirms these inputs are constant 2018 dollars. Every observation year uses the same country-specific 2018-to-2019 CPI factor, then the country's own 2009–2018 trend is projected to 2019 and floored at zero. This corrects the earlier year-by-year inflation treatment. The checked local table totals $22.737bn, versus $28.997bn in the unchanged authors' Results. Countries without sufficient data remain missing.
 
 ## GEP by Country in Base Year, mapped
 

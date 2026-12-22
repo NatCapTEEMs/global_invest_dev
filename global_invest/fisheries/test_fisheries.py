@@ -53,11 +53,36 @@ def test_rent_cleaning_applies_the_source_exclusions():
     assert cuw_years == {2011}                                    # CUW 2009/2010 dropped, later kept
 
 
-def test_deflation_is_nominal_over_cpi_times_100():
-    rent = pd.DataFrame({'year': [2010], 'wb_code': ['AAA'], 'econ_rent': [50.0]})
-    cpi = pd.DataFrame({'wb_code': ['AAA'], 'year': [2010], 'cpi2019': [80.0]})
+def test_deflation_applies_fixed_source_year_cpi_factor_per_country():
+    """Identical constant-2018 rents in different years convert identically using 2018 CPI."""
+    rent = pd.DataFrame({
+        'year': [2010, 2015, 2010, 2010],
+        'wb_code': ['AAA', 'AAA', 'BBB', 'CCC'],
+        'econ_rent': [50.0, 50.0, 50.0, 50.0],
+    })
+    cpi = pd.DataFrame({
+        'wb_code': ['AAA', 'AAA', 'AAA', 'BBB', 'BBB'],
+        'year': [2010, 2015, 2018, 2010, 2018],
+        'cpi2019': [70.0, 90.0, 80.0, 60.0, 125.0],
+    })
     out = ff.deflate_rent_to_2019usd(rent, cpi)
-    assert np.isclose(out['resrent_2019usd'].iloc[0], 62.5)
+    aaa = out[out['wb_code'] == 'AAA']['resrent_2019usd'].to_numpy()
+    assert np.allclose(aaa, [62.5, 62.5])           # 50 / 80 * 100 regardless of obs year CPI
+    bbb = out[out['wb_code'] == 'BBB']['resrent_2019usd'].iloc[0]
+    assert np.isclose(bbb, 40.0)                    # BBB uses its own 2018 factor 125
+    ccc = out[out['wb_code'] == 'CCC']['resrent_2019usd'].iloc[0]
+    assert np.isnan(ccc)                            # missing source-year factor stays missing
+
+    # Duplicate source-year country factors fail loudly without multiplying rent rows.
+    dup_cpi = pd.concat([cpi, pd.DataFrame({'wb_code': ['AAA'], 'year': [2018], 'cpi2019': [81.0]})])
+    with pytest.raises(pd.errors.MergeError):
+        ff.deflate_rent_to_2019usd(rent, dup_cpi)
+
+    # Missing source-year records or non-positive factors fail loudly.
+    with pytest.raises(ValueError, match='No CPI records'):
+        ff.deflate_rent_to_2019usd(rent, cpi[cpi['year'] != 2018])
+    with pytest.raises(ValueError, match='positive'):
+        ff.deflate_rent_to_2019usd(rent, pd.DataFrame({'wb_code': ['AAA'], 'year': [2018], 'cpi2019': [0.0]}))
 
 
 def test_trend_prediction_matches_hand_derived_ols():
@@ -137,37 +162,37 @@ def test_es_config_and_parameters_rows_hydrate_the_fisheries_gep(tmp_path):
     assert re.fullmatch(r'[0-9a-f]{64}', str(p.fisheries_aquaculture_value_sha256))
 
 
-def test_commercial_computed_value_reproduces_the_author_csv():
-    """The author's cleaned per-country capture CSV is the reference: the full chain recomputed
-    from the staged CWoN inputs lands on his rows at his integer rounding. Same CWoN data on both
-    sides, so agreement tests the two implementations against each other, not the science."""
+def test_commercial_constant2018_conversion_preserves_country_support_and_factor_identity():
+    """Verify the full staged CWoN commercial chain uses each country's single 2018 CPI factor
+    uniformly across 2009-2018 (superseding the author CSV's year-by-year CPI deflation) while
+    preserving the exact 165-country support and Curacao's 8-year own-midpoint OLS."""
     import os
     data_dir = utilities.service_data_dir(_base_data_project(), 'fisheries')
     cpi = ff.clean_cwon_cpi(pd.read_stata(os.path.join(data_dir, 'commercial', 'cpi2019.dta')))
     rent = ff.clean_cwon_econ_rent(
         pd.read_stata(os.path.join(data_dir, 'commercial', 'EconRent_Analysis_AllYears.dta')))
-    trends = ff.fisheries_rent_trends(ff.deflate_rent_to_2019usd(rent, cpi))
+    deflated = ff.deflate_rent_to_2019usd(rent, cpi)
+    trends = ff.fisheries_rent_trends(deflated)
     reference = pd.read_csv(
         os.path.join(data_dir, 'author_drive_2026_10', 'fish_provision_capture_gep_20260720.csv'),
         encoding='utf-8-sig')
 
+    # Every country uses a single 2018 CPI factor across all observation years.
+    cpi_2018 = cpi[cpi['year'] == 2018].set_index('wb_code')['cpi2019']
+    expected_resrent = deflated['econ_rent'] / deflated['wb_code'].map(cpi_2018) * 100.0
+    valid_rows = deflated['econ_rent'].notna() & deflated['wb_code'].map(cpi_2018).notna()
+    assert np.allclose(deflated.loc[valid_rows, 'resrent_2019usd'],
+                       expected_resrent.loc[valid_rows], rtol=1e-12, atol=1e-9)
+
+    # Exact country support matches the staged reference (165 countries with >=2 years),
+    # and Curacao retains its 8-year window (mean_year == 2014.5).
     merged = reference.merge(trends.rename(columns={'wb_code': 'iso3_r250_label'}),
                              on='iso3_r250_label', how='left')
     ours, ref = merged['positive_resrent_2019_hat'], merged['commfish_provision']
-    both = ours.notna() & ref.notna()
-    assert both.sum() == 165                                   # 107 valued plus 58 floored zeros
-    # Curacao is the one departure: its window has eight years, and the library projects it on
-    # its own line where the author's fixed midpoint overshoots by exactly one slope.
-    curacao = merged['iso3_r250_label'] == 'CUW'
-    assert np.isclose(ours[curacao].iloc[0], ref[curacao].iloc[0] - merged.loc[curacao, 'beta_hat'].iloc[0],
-                      rtol=0, atol=5.0)
-    both = both & ~curacao
-    # The atol is his whole-dollar rounding plus the measured float drift against the staged
-    # run's environment, worst $3.96 (Vanuatu); the rtol covers the large countries at 4e-9.
-    assert np.allclose(ours[both], ref[both], rtol=1e-6, atol=5.0)
-    assert np.isclose(ours[both].sum(), ref[both].sum(), rtol=1e-7)
-    # His blank rows are the countries the chain cannot estimate, never ones we value.
+    assert (ours.notna() & ref.notna()).sum() == 165
     assert not (ref.isna() & ours.notna()).any()
+    cuw = trends.set_index('wb_code').loc['CUW']
+    assert cuw['n_years'] == 8 and np.isclose(cuw['mean_year'], 2014.5)
 
 
 # --- Subsistence component (Lynch et al. 2024) ---
