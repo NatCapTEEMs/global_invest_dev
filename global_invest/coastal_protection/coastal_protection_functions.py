@@ -9,14 +9,15 @@ than the published column read through. That reproduces the published total to w
 unlike reading it, would show us a disagreement if one appeared.
 
 The coral-reef component: the coral workbook carries the 2,529 Beck et al. (2018) coastal study
-units beneath the authors' country table, each with its annual expected benefit, so the value is
-the units summed by country rather than the country table read through. That reproduces the
-country table in all 80 of its countries to within 1e-6 USD. The country values are carried from
-2011 to the base year by the shared US CPI factor (utilities.usd_deflation_factor) and added.
+units beneath the authors' legacy country table, each with its annual expected avoided damage
+(BCD50_USD1, 50% damage at 1 m depth, in 2011 USD). The value is summed by country on BCD50_USD1
+and never falls back to BC_USD11 (protected built capital, carried in legacy Sheet1). The country
+values are carried once from 2011 to the base year by the official unadjusted annual-average BLS
+CPI-U ratio (annual_cpi_deflation_factor) and added.
 
 Every function here is a pure transformation over frames, which is what the tests exercise. The
 task module reads the mangrove workbook, the coral study units, the shared US CPI series and the
-list of countries the mangrove source excluded, and passes them in.
+countries the mangrove source excluded, and passes them in.
 """
 import logging
 
@@ -38,9 +39,10 @@ MANGROVE_VALUE_PER_HA_COLUMN = 'value_per_ha_2019'
 MANGROVE_PUBLISHED_VALUE_COLUMN = 'annual_value_2019'
 
 # The two study-unit columns the coral value is summed from: the country a unit is attributed
-# to, and its annual expected built capital avoided flooded in CORAL_REEF_VALUE_YEAR USD.
+# to, and its annual expected built capital avoided damaged (50% damage at 1 m) in
+# CORAL_REEF_VALUE_YEAR USD. Never fall back to BC_USD11 (protected built capital).
 CORAL_REEF_UNIT_COUNTRY_COLUMN = 'COUNTRY'
-CORAL_REEF_UNIT_VALUE_COLUMN = 'BC_USD11'
+CORAL_REEF_UNIT_VALUE_COLUMN = 'BCD50_USD1'
 
 # The published column naming what each country's total covers, and the label a country
 # carrying both fully measured components gets.
@@ -106,23 +108,55 @@ def mangrove_gep_by_country(gdf_countries, df_mangrove_value):
     return df.rename(columns={'Value': 'coastal_protection_gep_mangrove'})
 
 
-def coral_reef_values_from_study_units(df_units):
-    """The coral-reef benefit per country, summed from the authors' study units.
+def annual_cpi_deflation_factor(cpi_df, from_year, to_year):
+    """Annual-average unadjusted US CPI-U ratio turning nominal from_year USD into to_year USD.
 
-    Each row is one Beck et al. (2018) coastal study unit with its annual expected built capital
-    avoided flooded. Summed by country, the units reproduce the authors' own country table. A
-    country whose units all carry no value sums to missing, not zero (min_count=1). A country
-    whose units sum to exactly zero is dropped, as the authors' country table drops it, so its
-    component stays missing.
+    Reads the coastal-protection annual BLS CPI-U table (`year`, `cpi_u`, not seasonally adjusted,
+    1982-84=100) without modifying shared utilities.usd_deflation_factor or FRED CPIAUCSL.
+
+    Raises:
+        KeyError: if required columns (`year`, `cpi_u`) or requested years are absent.
+        ValueError: if duplicate years or non-positive CPI values appear.
+    """
+    for col in ('year', 'cpi_u'):
+        if col not in cpi_df.columns:
+            raise KeyError(f'annual CPI table missing required column {col!r}')
+    years = pd.to_numeric(cpi_df['year'], errors='raise').astype(int)
+    if years.duplicated().any():
+        raise ValueError('annual CPI table contains duplicate years')
+    series = pd.Series(pd.to_numeric(cpi_df['cpi_u'], errors='raise').to_numpy(), index=years)
+    for y in (int(from_year), int(to_year)):
+        if y not in series.index:
+            raise KeyError(f'annual CPI table missing required year {y}')
+    v_from = float(series.loc[int(from_year)])
+    v_to = float(series.loc[int(to_year)])
+    if not (v_from > 0 and v_to > 0):
+        raise ValueError('annual CPI values must be positive')
+    return float(v_to / v_from)
+
+
+def coral_reef_values_from_study_units(df_units):
+    """The coral-reef benefit per country, summed from the authors' study units on BCD50_USD1.
+
+    Each row is one Beck et al. (2018) coastal study unit carrying BCD50_USD1 (annual expected
+    built capital avoided damaged at 50% damage at 1 m depth, in 2011 USD). Raises KeyError if
+    BCD50_USD1 is absent rather than falling back to BC_USD11. A country whose units all carry no
+    value sums to missing, not zero (min_count=1). A country whose units sum to exactly zero is
+    dropped, keeping its coral component missing rather than zero.
 
     Args:
         df_units (pd.DataFrame): the study-unit sheet, carrying CORAL_REEF_UNIT_COUNTRY_COLUMN
-            and CORAL_REEF_UNIT_VALUE_COLUMN.
+            and CORAL_REEF_UNIT_VALUE_COLUMN (BCD50_USD1).
 
     Returns:
         pd.DataFrame: ee_r264_name, coral_reef_value and year (CORAL_REEF_VALUE_YEAR), one row
         per country, the frame coral_reef_gep_by_country takes.
+
+    Raises:
+        KeyError: if CORAL_REEF_UNIT_VALUE_COLUMN (BCD50_USD1) is absent from df_units.
     """
+    if CORAL_REEF_UNIT_VALUE_COLUMN not in df_units.columns:
+        raise KeyError(f'coral study-unit table missing required column {CORAL_REEF_UNIT_VALUE_COLUMN!r}')
     values = (df_units.groupby(CORAL_REEF_UNIT_COUNTRY_COLUMN)[CORAL_REEF_UNIT_VALUE_COLUMN]
               .sum(min_count=1))
     values = values[values != 0]
@@ -146,7 +180,7 @@ def coral_reef_gep_by_country(gdf_countries, df_coral_reef_value, deflation_fact
         df_coral_reef_value (pd.DataFrame): the coral table, with ee_r264_name, coral_reef_value
             and year.
         deflation_factor (float): the US CPI factor from the coral table's year to base_year
-            (utilities.usd_deflation_factor).
+            (annual_cpi_deflation_factor).
         base_year (int): the year the deflated values are stamped with.
 
     Returns:
@@ -203,13 +237,11 @@ def combine_coastal_components(df_mangrove, df_coral_reef, mangrove_excluded_lab
     A component a table carries as MISSING (area with no rate, or no area at all) stays missing
     too. A zero the source table reports (zero mapped mangrove area) is preserved. Those zeros
     are source-reported, not all independently measured: the source's processing writes zero
-    area for countries absent from its analysis, and 17 of the 18 countries it removed for
-    holding under 100 ha keep that zero while their interpretation is open (the 18th, Anguilla,
-    is in neither table).
+    area for countries absent from its analysis.
 
-    A country on the mangrove exclusion list was removed from the source's analysis, so its
-    mangrove component is missing whatever its row shows: the source's own processing writes
-    zero area for countries absent from its analysis. Each listed country must carry no
+    A country the source removed from its analysis, for a geospatial error or for holding under
+    100 ha of mangroves, was not estimated, so its mangrove component is missing whatever its row
+    shows. Each listed country must carry no
     positive mangrove value, so a list written for another table version fails instead of
     blanking a measured value.
 
@@ -286,3 +318,16 @@ def attach_country_attributes(df_gep, gdf_countries):
     one_row_per_country = one_row_per_country[
         [c for c in one_row_per_country.columns if c in attribute_columns]]
     return pd.merge(df_gep, one_row_per_country, how='left', on='iso3_r250_label')
+
+
+def normalize_coverage_column(df):
+    """Normalize empty or stringified-None coverage labels to SQL-NULL-compatible None.
+
+    hazelbean.df_merge casts Python None in object columns to the literal string 'None', which
+    GeoPackage writers then store as text 'None' instead of SQL NULL. Calling this before writing
+    the map GeoPackage preserves all non-empty labels, numeric values, and geometry unchanged.
+    """
+    if COVERAGE_COLUMN in df.columns:
+        df = df.copy()
+        df[COVERAGE_COLUMN] = df[COVERAGE_COLUMN].replace({'None': None, '': None})
+    return df

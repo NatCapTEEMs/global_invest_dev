@@ -6,6 +6,7 @@ split-country handling, the combination, and the country join. The task module's
 reader is pinned on a workbook written into tmp_path. The coral deflation is a scalar from the
 shared utilities.usd_deflation_factor, pinned in global_invest_tests/test_currency_conversion.py.
 """
+import json
 import os
 from types import SimpleNamespace
 
@@ -384,7 +385,7 @@ def test_an_exclusion_list_naming_a_valued_country_is_refused():
 def test_the_staged_exclusion_list_is_the_reports_six_geospatial_errors():
     """The six countries Building Coastal Resilience with Mangroves (World Bank 2024, Appendix 1,
     Data Cleaning items 3 and 4) removed for a bug in the geospatial analysis. The 18 removed for
-    holding under 100 ha (item 1) are a separate case and are not on this list."""
+    holding under 100 ha (items 1 and 2) are a setting of their own."""
     path = _configured_base_data_path('coastal_protection_mangrove_excluded_path')
     if not os.path.exists(path):
         pytest.skip('the mangrove exclusion list is not staged on this machine')
@@ -393,27 +394,97 @@ def test_the_staged_exclusion_list_is_the_reports_six_geospatial_errors():
     assert sorted(listed['data_cleaning_item'].unique()) == [3, 4]
 
 
-def test_the_staged_study_units_reproduce_the_authors_country_table():
-    """Summed by country, the 2,529 study units equal the authors' country table in all 80 of
-    its countries, and the six countries whose units sum to zero (Japan among them) are the ones
-    it leaves out."""
+def test_the_small_area_exclusions_are_the_reports_18_and_cost_no_known_value():
+    """The 18 countries the same appendix removed for holding under 100 ha (items 1 and 2) were not
+    estimated: their zero mangrove row becomes missing and a coral value beside it stays."""
+    params = pd.read_csv(os.path.join(os.path.dirname(cpf.__file__), '..', 'input_template',
+                                      'es_parameters.csv'), encoding='utf-8-sig')
+    value = params.loc[params['parameter'] == 'coastal_protection_mangrove_small_area_excluded', 'value']
+    listed = json.loads(value.iloc[0])
+    assert listed == ['ABW', 'AIA', 'ASM', 'BHR', 'BMU', 'BRB', 'COK', 'COM', 'DMA', 'GUM', 'KNA', 'MAF',
+                      'MDV', 'MHL', 'STP', 'TUV', 'VGB', 'WLF']
+    mangrove = pd.DataFrame({'iso3_r250_label': ['ABW', 'MDV', 'AUT'], 'year': [2019] * 3,
+                             'coastal_protection_gep_mangrove': [0.0] * 3, 'mangrove_fully_measured': [True] * 3})
+    coral = pd.DataFrame({'iso3_r250_label': ['MDV'], 'year': [2019],
+                          'coastal_protection_gep_coral_reef': [7.0], 'coral_fully_measured': [True]})
+    out = cpf.combine_coastal_components(
+        mangrove, coral, mangrove_excluded_labels=listed).set_index('iso3_r250_label')
+    assert out['coastal_protection_gep_mangrove'].isna().to_dict() == {'ABW': True, 'MDV': True, 'AUT': False}
+    assert np.isnan(out.loc['ABW', 'coastal_protection_gep']) and pd.isna(out.loc['ABW', cpf.COVERAGE_COLUMN])
+    assert out.loc['MDV', 'coastal_protection_gep'] == 7.0
+    assert out.loc['MDV', cpf.COVERAGE_COLUMN] == 'coral protection only'
+    assert out['coastal_protection_gep_both_components'].isna().all()
+    assert out.loc['AUT', 'coastal_protection_gep'] == 0.0
+
+
+def test_annual_cpi_deflation_factor_computes_ratio_and_guards_inputs():
+    """annual_cpi_deflation_factor returns to_year/from_year from year,cpi_u and refuses bad input."""
+    cpi = pd.DataFrame({'year': [2011, 2019], 'cpi_u': [200.0, 250.0]})
+    assert np.isclose(cpf.annual_cpi_deflation_factor(cpi, 2011, 2019), 1.25)
+    with pytest.raises(KeyError):
+        cpf.annual_cpi_deflation_factor(cpi, 2010, 2019)
+    with pytest.raises(KeyError):
+        cpf.annual_cpi_deflation_factor(cpi.rename(columns={'cpi_u': 'CPIAUCSL'}), 2011, 2019)
+    with pytest.raises(ValueError):
+        cpf.annual_cpi_deflation_factor(pd.DataFrame({'year': [2011, 2011], 'cpi_u': [200.0, 250.0]}), 2011, 2019)
+
+
+def test_coral_study_units_select_bcd50_never_fall_back_to_bc_and_preserve_missing():
+    """When both BC_USD11 and BCD50_USD1 are present, aggregation uses BCD50_USD1 only,
+    preserves NaN/zero-sum countries as missing, and raises KeyError if BCD50_USD1 is absent."""
+    units = pd.DataFrame({
+        cpf.CORAL_REEF_UNIT_COUNTRY_COLUMN: ['Alpha', 'Alpha', 'Beta', 'Gamma', 'Delta'],
+        'BC_USD11': [1000.0, 500.0, 200.0, 300.0, 400.0],
+        'BCD50_USD1': [100.0, 25.0, 0.0, np.nan, 40.0],
+    })
+    assert cpf.CORAL_REEF_UNIT_VALUE_COLUMN == 'BCD50_USD1'
+    out = cpf.coral_reef_values_from_study_units(units).set_index('ee_r264_name')
+    assert sorted(out.index) == ['Alpha', 'Delta', 'Gamma']
+    assert 'Beta' not in out.index
+    assert np.isclose(out.loc['Alpha', 'coral_reef_value'], 125.0)
+    assert np.isclose(out.loc['Delta', 'coral_reef_value'], 40.0)
+    assert pd.isna(out.loc['Gamma', 'coral_reef_value'])
+    assert (out['year'] == cpf.CORAL_REEF_VALUE_YEAR).all()
+
+    with pytest.raises(KeyError, match='BCD50_USD1'):
+        cpf.coral_reef_values_from_study_units(units.drop(columns=['BCD50_USD1']))
+
+
+def test_coral_cpi_factor_applies_once_without_touching_mangroves():
+    """coral_reef_gep_by_country scales BCD50_USD1 by deflation_factor once; mangroves stay unscaled."""
+    gdf = pd.DataFrame({'iso3_r250_label': ['AAA'], 'ee_r264_name': ['Alpha']})
+    units = pd.DataFrame({
+        cpf.CORAL_REEF_UNIT_COUNTRY_COLUMN: ['Alpha'],
+        'BC_USD11': [999.0],
+        'BCD50_USD1': [200.0],
+    })
+    coral_2011 = cpf.coral_reef_values_from_study_units(units)
+    coral_2019 = cpf.coral_reef_gep_by_country(gdf, coral_2011, deflation_factor=1.25, base_year=2019)
+    mangrove_2019 = pd.DataFrame({
+        'iso3_r250_label': ['AAA'], 'year': [2019], 'coastal_protection_gep_mangrove': [500.0]
+    })
+    combined = cpf.combine_coastal_components(mangrove_2019, coral_2019).set_index('iso3_r250_label')
+    assert np.isclose(combined.loc['AAA', 'coastal_protection_gep_coral_reef'], 250.0)
+    assert np.isclose(combined.loc['AAA', 'coastal_protection_gep_mangrove'], 500.0)
+    assert np.isclose(combined.loc['AAA', 'coastal_protection_gep'], 750.0)
+
+
+def test_the_staged_study_units_legacy_bc_reproduce_sheet1_anchor():
+    """Historical regression check: grouping BC_USD11 directly in the test reproduces legacy
+    Sheet1 in all 80 countries without adding a legacy API knob to production code."""
     path = _configured_base_data_path('coastal_protection_coral_reef_path')
     if not os.path.exists(path):
         pytest.skip('the coral-reef workbook is not staged on this machine')
     units = pd.read_excel(path, sheet_name=cpt.CORAL_REEF_UNIT_SHEET_NAME, engine='openpyxl')
-    authors = pd.read_excel(path, sheet_name=cpt.SOURCE_SHEET_NAME, engine='openpyxl')
-    ours = cpf.coral_reef_values_from_study_units(units).set_index('ee_r264_name')
-    authors = authors.set_index('ee_r264_name')
+    authors = pd.read_excel(path, sheet_name=cpt.SOURCE_SHEET_NAME, engine='openpyxl').set_index('ee_r264_name')
+    legacy = units.groupby(cpf.CORAL_REEF_UNIT_COUNTRY_COLUMN)['BC_USD11'].sum(min_count=1)
+    legacy = legacy[legacy != 0]
 
     assert len(units) == 2529
-    assert sorted(ours.index) == sorted(authors.index) and len(ours) == 80
-    assert np.allclose(ours.loc[authors.index, 'coral_reef_value'], authors['coral_reef_value'],
-                       rtol=0, atol=1e-6)
-    assert (ours['year'] == authors['year'].unique().item()).all()
-    assert np.isclose(ours['coral_reef_value'].sum(), 5174939304.06, rtol=0, atol=0.01)
-    zero_sum = set(units[cpf.CORAL_REEF_UNIT_COUNTRY_COLUMN]) - set(ours.index)
-    assert zero_sum == {'Japan', 'British Indian Ocean Territory', 'Northern Mariana Islands',
-                        'Seychelles', 'United States Minor Outlying Islands', 'Dominica'}
+    assert sorted(legacy.index) == sorted(authors.index) and len(legacy) == 80
+    assert np.allclose(legacy.loc[authors.index], authors['coral_reef_value'], rtol=0, atol=1e-6)
+    assert np.isclose(legacy.sum(), 5174939304.06, rtol=0, atol=0.01)
+    assert 'BCD50_USD1' in units.columns
 
 
 def test_coverage_label_names_both_one_or_neither_component():
@@ -472,3 +543,44 @@ def test_the_coverage_label_survives_the_published_table_writer(tmp_path):
     for country in ['BBB', 'CCC']:
         assert pd.isna(out.loc[country, cpf.COVERAGE_COLUMN]), country
         assert np.isnan(out.loc[country, 'coastal_protection_gep']), country
+
+
+def test_normalize_coverage_column_writes_sql_null_not_text_none_to_gpkg(tmp_path):
+    """Empty coverage labels after hb.df_merge serialize as SQL NULL in GeoPackage, not text 'None'."""
+    import sqlite3
+    import geopandas as gpd
+    import hazelbean as hb
+    from shapely.geometry import Point
+
+    left = gpd.GeoDataFrame(
+        {'ee_r264_id': [1, 2, 3], 'geometry': [Point(0, 0), Point(1, 1), Point(2, 2)]},
+        crs='EPSG:4326',
+    )
+    right = pd.DataFrame({
+        'ee_r264_id': [1, 2],
+        cpf.COVERAGE_COLUMN: ['coral protection only', None],
+    })
+    merged = cpf.normalize_coverage_column(hb.df_merge(left, right, how='outer', on='ee_r264_id'))
+    gpkg_path = tmp_path / 'coverage_null_check.gpkg'
+    merged.to_file(gpkg_path, driver='GPKG')
+
+    con = sqlite3.connect(gpkg_path)
+    try:
+        table = [
+            r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'gpkg_%' AND name NOT LIKE 'rtree_%' AND name NOT LIKE 'sqlite_%'"
+            )
+        ][0]
+        rows = con.execute(
+            f'SELECT ee_r264_id, {cpf.COVERAGE_COLUMN}, typeof({cpf.COVERAGE_COLUMN}) '
+            f'FROM "{table}" ORDER BY ee_r264_id'
+        ).fetchall()
+    finally:
+        con.close()
+
+    assert rows == [
+        (1, 'coral protection only', 'text'),
+        (2, None, 'null'),
+        (3, None, 'null'),
+    ]

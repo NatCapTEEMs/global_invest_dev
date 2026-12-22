@@ -19,7 +19,7 @@ two habitats only, and each country's row states which of the two its total incl
 
 ## Source
 
-The write-up is `Coastal_Protection.docx` (28 October 2026) in the shared folder of current
+The write-up is `Coastal_Protection.docx` (updated 20 December 2026) in the shared folder of current
 write-ups. The registered author code is the six files at commit `7ea35e798`. The mangrove values
 are the World Bank wealth-accounts package's 2019 values, and the coral values are Beck et al.
 (2018) in 2011 dollars, summed from the study's coastal study units.
@@ -50,22 +50,25 @@ with Mangroves*, 2024, Appendix 1, Data Cleaning items 3 and 4). The package's p
 zero area for every country absent from its source, so the table shows these six at zero. Their
 mangrove component is published as missing, not zero, from the staged list
 `mangrove_excluded_geospatial_errors.csv`. Egypt and Iran keep their coral value, labelled coral
-protection only. The other four have no component and no value. The same appendix also removed 18
-countries holding under 100 ha of mangroves. Seventeen of them publish a zero mangrove component,
-and Anguilla is missing because neither table carries it. Whether to treat those zeros as
-unestimated is an open decision.
+protection only. The other four have no component and no value.
+
+The same appendix (items 1 and 2) removed 18 countries holding under 100 ha of mangroves, because
+its global model is not precise enough for areas that small. They are listed in the setting
+`coastal_protection_mangrove_small_area_excluded`. They were not estimated, so their mangrove
+component is missing too. Nine of them have a coral value, which stays and is labelled coral
+protection only. The other nine have no component and no value.
 
 **Coral reefs.** The coral component comes from Beck et al. (2018), staged as
 `coral_reefs_annual_expected_benefit_nfamara.xlsx`. The workbook's study-unit sheet (`Sheet4`)
 lists the study's 2,529 coastal study units, each with its country and its annual expected built
-capital avoided flooded (`BC_USD11`) in 2011 US dollars. The model sums the units by country. The
-same workbook carries the authors' country table (`Sheet1`), and the sum reproduces it in all 80
-of its countries, with a largest difference of 2.4e-7 dollars and a 2011 total of
-\$5,174,939,304.06. The study units name 86 countries. For six of them, Japan, the British Indian
-Ocean Territory, the Northern Mariana Islands, Seychelles, the US Minor Outlying Islands and
-Dominica, the units sum to exactly zero, and the authors' country table leaves them out. The model
-leaves them out too, so their coral component is missing rather than zero. Whether those zeros are
-measured is a question for the authors. The country values are keyed on country name rather than
+capital avoided damaged (`BCD50_USD1`, 50% damage at 1 m depth) in 2011 US dollars. The model sums
+`BCD50_USD1` by country and never falls back to `BC_USD11` (protected built capital, which the
+workbook's legacy `Sheet1` country table carried at \$5,174,939,304.06 in 2011 USD). Countries
+whose study units sum to exactly zero remain missing rather than zero. On the staged workbook,
+`BCD50_USD1` sums to \$3,367,133,867.66 in 2011 USD across 80 positive countries, with 6 zero-sum
+countries (British Indian Ocean Territory, Dominica, Japan, Northern Mariana Islands, Seychelles,
+and United States Minor Outlying Islands) kept missing and 0 all-missing countries. The
+country values are keyed on country name rather than
 country code, so they are joined to the correspondence on the name and then reduced to one row
 per country before the currency conversion below.
 
@@ -80,9 +83,10 @@ $$
 
 The only monetary adjustment made here is a currency year alignment. The mangrove table is
 already in the base year's dollars and needs none. The coral table is in 2011 US dollars, so
-every value is multiplied by one scalar: the US CPI annual-mean ratio between 2019 and 2011
-(FRED's CPIAUCSL, the shared US CPI series in `utilities.usd_deflation_factor`), which is 1.1366
-on the staged data. The values are dollars, not local currency, so one US factor
+every value is multiplied once by the official unadjusted annual-average US CPI-U ratio between
+2019 and 2011 (BLS CPI-U, US city average, all items, not seasonally adjusted, 1982-84=100:
+2011 = 224.939, 2019 = 255.657, staged as `us_cpi_u_annual_bls.csv` and read via
+`annual_cpi_deflation_factor`). The values are dollars, not local currency, so one US factor
 carries every country. A per-country inflation rate would answer a different question.
 
 ## Valuation
@@ -114,9 +118,11 @@ and $D_{2011 \rightarrow 2019}$ is the US CPI factor between those years. The re
 written as one row per country for the base year 2019, with the two components kept as separate
 columns beside the total so that either can be inspected on its own.
 
-On the currently staged input data this gives a known-component total of $36.28$ billion in 2019
-US dollars, of which $30.40$ billion is the mangrove component and $5.88$ billion is the coral reef
-component. The 46 countries with both components measured sum to $32.68$ billion.
+Refreshed 2019 USD totals on `BCD50_USD1` with official unadjusted annual-average BLS CPI-U
+(`255.657 / 224.939 = 1.136561467775708`) are \$34,227,031,880.43 combined (\$30,400,077,269.61
+mangroves, \$3,826,954,610.82 coral reefs, and \$30,849,783,431.89 across 39 both-component
+countries), a reduction of \$2,054,998,776.23 from the prior legacy `BC_USD11` baseline of
+\$36,282,030,656.66 (\$30,400,077,269.61 mangroves and \$5,881,953,387.05 coral reefs).
 
 ## Known limitations
 
@@ -147,50 +153,40 @@ USD.
 
 | Column | Positive | Zero | Missing | Total |
 | --- | --- | --- | --- | --- |
-| Known-component total | 106 | 111 | 33 | \$36,282,030,656.66 |
-| Mangrove | 63 | 120 | 67 | \$30,400,077,269.61 |
-| Coral reef | 80 | 0 | 170 | \$5,881,953,387.05 |
-| Both components measured | 46 | 0 | 204 | \$32,678,157,914.16 |
+| Known-component total | 106 | 103 | 41 | \$34,227,031,880.43 |
+| Mangrove | 63 | 105 | 82 | \$30,400,077,269.61 |
+| Coral reef | 80 | 0 | 170 | \$3,826,954,610.82 |
+| Both components measured | 39 | 0 | 211 | \$30,849,783,431.89 |
 
 | Coverage label | Countries |
 | --- | --- |
-| mangrove and coral protection | 46 |
-| coral protection only | 34 |
-| mangrove protection only | 137 |
-| missing (no component measured) | 33 |
+| mangrove and coral protection | 39 |
+| coral protection only | 41 |
+| mangrove protection only | 129 |
+| missing (no component measured) | 41 |
 
-Remaining zeros are carried from the source mangrove table, which records zero area for 120
-countries. They include the 17 small-mangrove exclusions, whose interpretation remains open. For
-111 of the 120 the coral table has no row, so their total is zero and reads mangrove protection
-only. That includes landlocked and temperate countries such as Austria and the Netherlands, where
+Remaining zeros are carried from the source mangrove table, which records zero area for 105
+countries that its analysis did not exclude. For 103 of the 105 the coral table has no row, so
+their total is zero and reads mangrove protection only. That includes landlocked and temperate countries such as Austria and the Netherlands, where
 the label reflects which tables list the country rather than any coral value. A missing value
 means the data to compute it is absent.
 
 ## Reproduction
 
-An independent rebuild of all 250 rows from the two author tables, the country correspondence,
-the CPI factor 1.13662268124 and the six exclusions matched the published totals and components
-within a relative 1.2e-7, with identical missing values. That rebuild predates the coverage label.
-The label change moved no measured value: all 250 totals and every measured component are
-identical, and only the 145 zeros previously set for a component a table does not carry (8
-mangrove, 137 coral) are now missing. The upstream habitat models are not rerun.
-
-The coral component is now summed from the authors' 2,529 study units instead of read from their
-country table. Because the sum equals that table in all 80 countries, the change moved no
-published value: rerun on the staged data, every country's coral value and every published
-column equal the previous table within a relative 1e-15, with identical missing values and zeros.
+An independent decimal-arithmetic reconstruction of all 250 country rows directly from the
+mangrove table (`data_mangroves_2019.xlsx`), the 2,529 coral study-unit rows on `BCD50_USD1`
+(`Sheet4` of `coral_reefs_annual_expected_benefit_nfamara.xlsx`), the `ee_r264` country
+correspondence, the official unadjusted annual-average BLS CPI-U ratio
+(`255.657 / 224.939 = 1.136561467775708`), and the 24 mangrove exclusions (6 geospatial errors and
+18 under-100-ha countries) matches every country's mangrove value (\$30,400,077,269.61), coral
+value (\$3,826,954,610.82), combined total (\$34,227,031,880.43), both-components total
+(\$30,849,783,431.89), and missingness mask. The upstream habitat models are not rerun. The
+verified global totals round to the authors' reported \$3.827 billion coral and \$34.227 billion
+combined figures.
 
 ## What is open
 
-- The small-mangrove zeros. Whether the 17 countries the mangrove source removed for holding
-  under 100 ha stand as zeros or count as unestimated is the coastal group's decision on missing
-  habitat data.
-- The CPI series. The write-up cites the BLS CPI-U, and the library uses FRED's seasonally
-  adjusted CPIAUCSL. The difference in the annual-mean ratio is not quantified.
-- The coral measure. The model sums `BC_USD11`, built capital avoided flooded. The study units
-  also carry `BCD50_USD1`, built capital avoided damaged, which totals \$3.83 billion in 2019
-  dollars against \$5.88 billion. The 15 countries in Beck et al. (2018) Table 1 are close to
-  `BCD50_USD1`, 13 of them within 6%, and far from `BC_USD11`. Which of the two the account
-  should carry is a question for the authors.
-- The six zero-sum countries. Whether Japan and the five others are measured zeros or
-  countries the study did not value is a question for the authors. Until then they stay missing.
+- The saved Final Push Results spreadsheet still holds legacy `BC_USD11` (\$36.282 billion) plus 16
+  unsupported zeros where the library reports missing values. No revised author country table has
+  been supplied for country-level comparison against that spreadsheet (the approved source
+  arithmetic itself is independently verified from the staged workbooks).

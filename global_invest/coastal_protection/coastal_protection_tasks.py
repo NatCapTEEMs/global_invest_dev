@@ -72,12 +72,12 @@ def gep_calculation(p):
            % (len(df_coral_reef_units), len(df_coral_reef_value),
               coastal_protection_functions.CORAL_REEF_VALUE_YEAR,
               df_coral_reef_value['coral_reef_value'].sum()))
-    # The coral table is in CORAL_REEF_VALUE_YEAR USD, carried to the base year by the shared
-    # CPI series every temporal dollar conversion in the account uses.
+    # The coral table is in CORAL_REEF_VALUE_YEAR USD, carried once to the base year by the
+    # official unadjusted annual-average BLS CPI-U ratio (1982-84=100) for coastal protection.
     cpi = pd.read_csv(str(p.get_path(p.coastal_protection_us_cpi_input_path)))
-    coral_deflation = utilities.usd_deflation_factor(
+    coral_deflation = coastal_protection_functions.annual_cpi_deflation_factor(
         cpi, coastal_protection_functions.CORAL_REEF_VALUE_YEAR, base_year)
-    hb.log('  coral values carried from %s to %s USD: the shared CPI factor %.6f'
+    hb.log('  coral values carried from %s to %s USD: annual BLS CPI-U factor %.6f'
            % (coastal_protection_functions.CORAL_REEF_VALUE_YEAR, base_year, coral_deflation))
 
     df_mangrove = coastal_protection_functions.mangrove_gep_by_country(
@@ -86,13 +86,16 @@ def gep_calculation(p):
         p.gdf_countries, df_coral_reef_value, coral_deflation, base_year)
 
     # Countries the mangrove source removed from its analysis: their mangrove component is
-    # missing, not the zero area its processing writes for them.
-    excluded = hb.df_read(p.coastal_protection_mangrove_excluded_path)['iso3_r250_label']
+    # missing, not the zero area its processing writes for them. It had two reasons.
+    geospatial_errors = list(hb.df_read(p.coastal_protection_mangrove_excluded_path)['iso3_r250_label'])
+    small_areas = list(p.coastal_protection_mangrove_small_area_excluded)
+    excluded = geospatial_errors + small_areas
     unknown = sorted(set(excluded) - set(p.gdf_countries['iso3_r250_label']))
     if unknown:
         raise ValueError(f'mangrove exclusion list names countries outside the correspondence: {unknown}')
-    hb.log('  %d countries the mangrove source excluded publish a missing mangrove component: %s'
-           % (len(excluded), ', '.join(excluded)))
+    hb.log('  the mangrove source excluded %d countries for geospatial errors (%s) and %d with under '
+           '100 ha (%s): their mangrove component is missing'
+           % (len(geospatial_errors), ', '.join(geospatial_errors), len(small_areas), ', '.join(small_areas)))
 
     df_gep_by_country_year = coastal_protection_functions.combine_coastal_components(
         df_mangrove, df_coral_reef, mangrove_excluded_labels=excluded)
@@ -114,6 +117,8 @@ def gep_calculation(p):
 
     # Map only: the r264-expanded boundaries, each sub-region carrying its country's value.
     gdf_gep_by_country_base_year = hb.df_merge(p.gdf_countries_vector_simplified_path, df_gep_by_country_base_year, how='outer', on='ee_r264_id')
+    gdf_gep_by_country_base_year = coastal_protection_functions.normalize_coverage_column(
+        gdf_gep_by_country_base_year)
     gdf_gep_by_country_base_year.to_file(p.results['coastal_protection']['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
 
     value_gep_base_year = df_gep_by_country_base_year['coastal_protection_gep'].sum()
