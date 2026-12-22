@@ -30,11 +30,16 @@ coastal_carbon,seagrass_agb_fraction,0.3
 coastal_carbon,seagrass_soil_c_mg_per_ha,24.2
 coastal_carbon,seagrass_density_source,"Biomass carbon is the Gomis et al. (2025) global mean, split 30 percent above and 70 percent below ground. Soil carbon is the Krause et al. (2025, Nature Communications 16:3798) global median for the top 30 cm. The extent carries no genus, so both densities apply to every mapped pixel, as in the authors' code at develop_yanxu eff0d0b."
 coastal_carbon,mangrove_soc_path,global_invest/coastal_carbon/soc.tha_tnc.mangroves.typology_m_30m_b0..100cm_2019_2020_go_epsg.4326_v1.2.tif
-coastal_carbon,salt_marsh_soc_path,global_invest/coastal_carbon/maxwell_2024_marsoc_0_100cm.tif
-coastal_carbon,precipitation_path,global_invest/coastal_carbon/mean_annual_precipitation_mm.tif
+coastal_carbon,salt_marsh_soc_zip_path,global_invest/coastal_carbon/maxwell_2024_v2/pred0_aoa.zip
+coastal_carbon,salt_marsh_soc_zip_md5,b664edf33b56d5925a19249e7d14106a
+coastal_carbon,salt_marsh_soc_grid_path,global_invest/coastal_carbon/maxwell_2024_v2/GRID.zip
+coastal_carbon,salt_marsh_soc_grid_md5,f54a41c56bbb210b43d0ccd2d02ca490
+coastal_carbon,salt_marsh_soc_source,"Maxwell et al. (2024) version 2 (Zenodo 17631101, CC BY 4.0) native 0-30 cm AOA-masked tidal-marsh SOC (pred0_aoa.zip + GRID.zip, Float32 Mg C/ha, NaN missing, no 0.3 depth scaling, no latitude fallback)."
+coastal_carbon,mangrove_koppen_path,global_invest/coastal_carbon/Beck_Koppen_Geiger_V3/1991_2020/koppen_geiger_0p00833333.tif
+coastal_carbon,mangrove_koppen_source,"Beck et al. (2023, Scientific Data 10:724) 1991-2020 30 arc-second Köppen-Geiger raster (Beck_Koppen_Geiger_V3/1991_2020/koppen_geiger_0p00833333.tif, EPSG:4326, 43200x21600, uint8, NoData 0, sha256 2130f0071dfb2904947d8ec3a0d807fac71004df76e769262004f1602e4d6a13). Codes 1-3 map to 0.49, 4/5/6/7/9 to 0.29, 8/11/12/14/15/26 to 0.96 (8 and 26 project proxies), 5 km nearest-nonzero-cell search for NoData, latitude fallback (0.49 below 23.5 deg, 0.96 elsewhere) for remaining gaps or unmapped codes."
 coastal_carbon,coastal_carbon_soil_depth_cm,30
 coastal_carbon,coastal_carbon_soil_source_depth_cm,100
-coastal_carbon,coastal_carbon_soil_depth_source,"the authors' depth at develop_yanxu eff0d0b: soil carbon is the stock in the top 30 cm. The mangrove and salt marsh soil rasters (Sanderman, MarSOC) and their latitude fallbacks are values for the top 100 cm, taken as a linear share of the profile, depth over source depth. The seagrass soil density is already a top-30 cm value and is not scaled."
+coastal_carbon,coastal_carbon_soil_depth_source,"Soil carbon is evaluated for the top 30 cm. Mangrove soil carbon from Sanderman (100 cm) is scaled linearly by depth over source depth (30/100). Salt marsh soil carbon uses Maxwell et al. (2024) version 2 native 0-30 cm AOA-masked tiles directly without 0.3 scaling or latitude fallback. Seagrass soil carbon from Krause et al. (2025) is already a top-30 cm value and is not scaled."
 fisheries,fisheries_ramp_end_year,0
 fisheries,fisheries_ramp_to_end_year,true
 fisheries,fisheries_time_varying,true

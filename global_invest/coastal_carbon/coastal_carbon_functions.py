@@ -21,9 +21,13 @@ depth (coastal_carbon_soil_source_depth_cm), and the density functions take the 
 two as `soil_depth_share`, a linear share of the profile.
 """
 
+import math
+
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import shapely
+from shapely.geometry import box
 from tqdm import tqdm
 
 # The three habitats this service values, in the order every combined frame is written in.
@@ -43,7 +47,7 @@ EEZ_LABEL_SUFFIX = '_EEZ'
 # Per-pixel ecosystem carbon density
 # ============================================================================
 
-# Mangrove (Hamilton & Friess 2018 + IPCC 2014 zone BGB + Sanderman 2018 SOC)
+# Mangrove (Hamilton & Friess 2018 + IPCC 2014 zone BGB + Beck 2023 Köppen-Geiger + Sanderman 2018 SOC)
 MANGROVE_BGB_AGB_RATIO_TROPICAL_WET = 0.49
 MANGROVE_BGB_AGB_RATIO_TROPICAL_DRY = 0.29
 MANGROVE_BGB_AGB_RATIO_SUBTROPICAL = 0.96
@@ -51,6 +55,17 @@ MANGROVE_TROPICAL_LAT_THRESHOLD = 23.5
 MANGROVE_TROPICAL_WET_PRECIP_THRESHOLD_MM = 2000.0
 MANGROVE_AGB_TO_C = 0.48   # Hamilton & Friess 2018
 MANGROVE_BGB_TO_C = 0.39   # Howard et al. 2014
+
+# IPCC Wetlands Supplement Table 4.5 supplies ratios. Code groups match the current coastal
+# carbon method and PR #39, with codes 8 (Csa) and 26 (Dfb) assigned 0.96 as project proxies.
+BECK_GROUPS = (
+    ((1, 2, 3), MANGROVE_BGB_AGB_RATIO_TROPICAL_WET),
+    ((4, 5, 6, 7, 9), MANGROVE_BGB_AGB_RATIO_TROPICAL_DRY),
+    ((8, 11, 12, 14, 15, 26), MANGROVE_BGB_AGB_RATIO_SUBTROPICAL),
+)
+BECK_MAPPED_CODES = tuple(code for codes, _ in BECK_GROUPS for code in codes)
+BECK_SEARCH_METRES = 5000.0
+BECK_METRES_PER_CELL = 111195.0 / 120.0
 # Hamilton & Friess 2018 EQ5: AGB (t/ha) falls linearly with distance from the equator.
 MANGROVE_AGB_LAT_SLOPE_T_HA_PER_DEG = -6.4305
 MANGROVE_AGB_LAT_INTERCEPT_T_HA = 271.747
@@ -61,16 +76,60 @@ MANGROVE_FALLBACK_SOC_POLEWARD_MG_HA = 250.0
 MANGROVE_FALLBACK_SOC_BANDS_MG_HA = ((25.0, 300.0), (20.0, 350.0), (15.0, 375.0), (10.0, 400.0))
 
 
+def sample_beck_classes_from_band(band, band_row_start, grid_width, col, row, latitude,
+                                  search_metres=BECK_SEARCH_METRES):
+    """Sample native Beck V3 codes from a loaded latitude strip, filling NoData within 5 km.
+
+    Pure array arithmetic matching PR #39 (`sample_beck_classes`): samples the containing cell
+    directly, wraps longitude at the antimeridian, and for NoData (0) cells searches for the
+    nearest nonzero climate class centre within `search_metres` using local cosine-latitude
+    longitude scaling. Returns `(codes, filled_by_proximity)`.
+    """
+    col = np.asarray(col, dtype=np.float64)
+    row = np.asarray(row, dtype=np.float64)
+    latitude = np.asarray(latitude, dtype=np.float64)
+    x = np.floor(col).astype(int)
+    y = np.floor(row).astype(int)
+    band_height = band.shape[0]
+    stop = band_row_start + band_height
+
+    codes = band[y - band_row_start, x % grid_width].copy()
+    gaps = np.flatnonzero(codes == 0)
+    filled = np.zeros(codes.shape, dtype=bool)
+    if not gaps.size:
+        return codes, filled
+
+    radius = int(np.ceil(search_metres / BECK_METRES_PER_CELL))
+    scale = np.cos(np.deg2rad(latitude[gaps]))
+    width = int(np.ceil(radius / scale.min()))
+    best = np.full(gaps.size, float(search_metres), dtype=np.float64)
+    for dy in range(-radius, radius + 1):
+        yy = y[gaps] + dy
+        for dx in range(-width, width + 1):
+            xx = x[gaps] + dx
+            distance = BECK_METRES_PER_CELL * np.hypot(
+                yy + 0.5 - row[gaps], (xx + 0.5 - col[gaps]) * scale)
+            candidate = band[np.clip(yy - band_row_start, 0, band_height - 1), xx % grid_width]
+            use = (candidate > 0) & (distance <= best) & (yy >= band_row_start) & (yy < stop)
+            codes[gaps[use]] = candidate[use]
+            best[use] = distance[use]
+    filled[gaps] = codes[gaps] > 0
+    return codes, filled
+
+
 def calculate_mangrove_density_array(latitude_arr, soil_depth_share, precipitation_arr=None,
-                                     soc_arr=None):
+                                     soc_arr=None, koppen_arr=None):
     """
     Vectorised mangrove total carbon density (Mg C/ha).
 
     AGB: Hamilton & Friess (2018) EQ5 latitude regression
         AGB (t/ha) = max(0, -6.4305 * |lat| + 271.747)
     BGB: AGB x IPCC 2014 zone-specific ratio (0.49 tropical wet, 0.29 tropical
-         dry, 0.96 subtropical). If precipitation_arr is None, all tropics use
-         the wet ratio (0.49). Tropical/subtropical split at |lat| = 23.5 deg.
+         dry, 0.96 subtropical). When koppen_arr is provided, Beck V3 classes
+         mapped in BECK_GROUPS take priority, with NoData (0) and unmapped
+         nonzero classes falling back to latitude (0.49 for |lat| < 23.5 deg,
+         0.96 elsewhere). When koppen_arr is None and precipitation_arr is
+         provided, legacy precipitation threshold applies.
     SOC: from soc_arr (Sanderman 2018 raster, 0-100 cm) when provided; otherwise a
          latitude step function for the top 1 m, 400 down to 250 Mg C/ha by zone.
          Either is multiplied by soil_depth_share, the configured depth over the
@@ -81,7 +140,7 @@ def calculate_mangrove_density_array(latitude_arr, soil_depth_share, precipitati
         0.0, MANGROVE_AGB_LAT_SLOPE_T_HA_PER_DEG * lat_abs + MANGROVE_AGB_LAT_INTERCEPT_T_HA)
 
     is_tropical = lat_abs < MANGROVE_TROPICAL_LAT_THRESHOLD
-    if precipitation_arr is not None:
+    if koppen_arr is None and precipitation_arr is not None:
         is_wet = precipitation_arr > MANGROVE_TROPICAL_WET_PRECIP_THRESHOLD_MM
         bgb_ratio = np.where(
             is_tropical & is_wet, MANGROVE_BGB_AGB_RATIO_TROPICAL_WET,
@@ -93,6 +152,10 @@ def calculate_mangrove_density_array(latitude_arr, soil_depth_share, precipitati
             is_tropical, MANGROVE_BGB_AGB_RATIO_TROPICAL_WET,
             MANGROVE_BGB_AGB_RATIO_SUBTROPICAL,
         )
+
+    if koppen_arr is not None:
+        for classes, ratio in BECK_GROUPS:
+            bgb_ratio = np.where(np.isin(koppen_arr, classes), ratio, bgb_ratio)
 
     bgb_t_per_ha = agb_t_per_ha * bgb_ratio
     agb_c = agb_t_per_ha * MANGROVE_AGB_TO_C
@@ -121,23 +184,33 @@ SALT_MARSH_AGB_TO_C = 0.45
 SALT_MARSH_BGB_TO_C = 0.41
 SALT_MARSH_TROPICAL_BOOST_LAT = 25.0
 SALT_MARSH_TROPICAL_BOOST_FACTOR = 1.2
-# Same fallback convention as mangrove, also for the top 1 m: poleward value first, narrower
-# bands override it. Salt marsh soils run the other way -- richest at high latitude.
-SALT_MARSH_FALLBACK_SOC_POLEWARD_MG_HA = 350.0
-SALT_MARSH_FALLBACK_SOC_BANDS_MG_HA = ((45.0, 250.0), (35.0, 220.0), (20.0, 180.0))
+# Salt-marsh SOC requires native 0-30 cm Maxwell v2 input (no latitude fallback).
 
 
-def calculate_salt_marsh_density_array(latitude_arr, soil_depth_share, soc_arr=None):
+def calculate_salt_marsh_density_array(latitude_arr, soil_depth_share=1.0, soc_arr=None):
+    """Vectorised salt marsh carbon density (Mg C/ha) using native 0-30 cm Maxwell v2 SOC.
+
+    Enforces soil_depth_share == 1.0, exact shape match with latitude_arr, and rejects
+    missing soc_arr, +/-inf, or negative finite SOC. Preserves finite 0.0 and NaN missingness.
     """
-    Vectorised salt marsh total carbon density (Mg C/ha).
+    if soc_arr is None:
+        raise ValueError(
+            'Maxwell v2 native 0-30 cm salt-marsh SOC array is required; '
+            'latitude-band fallback is disabled.')
+    if float(soil_depth_share) != 1.0:
+        raise ValueError(
+            f'Native 0-30 cm Maxwell v2 salt-marsh SOC requires soil_depth_share == 1.0, '
+            f'got {soil_depth_share!r}.')
 
-    AGB: Chmura et al. 2003 median (5 t/ha) with 1.2x tropical boost (|lat| < 25).
-    BGB: AGB x 2.5 (extensive root systems).
-    SOC: from soc_arr (Maxwell 2024 MarSOC raster, 0-100 cm) when provided; otherwise a
-         latitude step function for the top 1 m, 180 up to 350 Mg C/ha by zone. Either
-         is multiplied by soil_depth_share, the configured depth over the source depth.
-    """
-    lat_abs = np.abs(latitude_arr).astype(np.float64)
+    lat_abs = np.abs(np.asarray(latitude_arr, dtype=np.float64))
+    soc = np.asarray(soc_arr, dtype=np.float64)
+    if soc.shape != lat_abs.shape:
+        raise ValueError(f'Salt-marsh soc_arr shape {soc.shape} != latitude_arr shape {lat_abs.shape}.')
+    if np.isinf(soc).any():
+        raise ValueError('Salt-marsh SOC contains +/-inf values.')
+    finite = np.isfinite(soc)
+    if (finite & (soc < 0.0)).any():
+        raise ValueError('Salt-marsh SOC contains negative finite values.')
 
     agb_t_per_ha = np.where(
         lat_abs < SALT_MARSH_TROPICAL_BOOST_LAT,
@@ -148,21 +221,12 @@ def calculate_salt_marsh_density_array(latitude_arr, soil_depth_share, soc_arr=N
     agb_c = agb_t_per_ha * SALT_MARSH_AGB_TO_C
     bgb_c = bgb_t_per_ha * SALT_MARSH_BGB_TO_C
 
-    if soc_arr is not None:
-        soc = soc_arr.astype(np.float64)
-    else:
-        soc = np.full_like(lat_abs, SALT_MARSH_FALLBACK_SOC_POLEWARD_MG_HA, dtype=np.float64)
-        for lat_below, soc_mg_per_ha in SALT_MARSH_FALLBACK_SOC_BANDS_MG_HA:
-            soc = np.where(lat_abs < lat_below, soc_mg_per_ha, soc)
-    soc = soc * soil_depth_share
-
     return {
-        'agb_c_mg_per_ha':   agb_c,
-        'bgb_c_mg_per_ha':   bgb_c,
-        'soil_c_mg_per_ha':  soc,
+        'agb_c_mg_per_ha': agb_c,
+        'bgb_c_mg_per_ha': bgb_c,
+        'soil_c_mg_per_ha': soc,
         'total_c_mg_per_ha': agb_c + bgb_c + soc,
     }
-
 
 def seagrass_pool_densities(biomass_c_mg_per_ha, agb_fraction, soil_c_mg_per_ha):
     """Per-pool seagrass carbon density (Mg C/ha), one value for every mapped pixel.
@@ -240,6 +304,228 @@ def pixel_stock_sums(coverage_block, region_id_block, ha_per_cell_block, latitud
         'total': np.bincount(region_valid, weights=agb_pixels + bgb_pixels + soil_pixels,
                              minlength=n_region_ids),
     }
+
+
+def habitat_ha_without_input(coverage_block, region_id_block, ha_per_cell_block, input_block):
+    """Hectares of counted habitat where an external raster holds no value (NaN).
+
+    This diagnostic reports input coverage only. The calling task determines how missing
+    inputs affect carbon stocks and completeness.
+    """
+    missing = ((coverage_block > 0) & (region_id_block > 0) & (ha_per_cell_block > 0)
+               & np.isnan(input_block))
+    return float((ha_per_cell_block[missing] * coverage_block[missing]).sum())
+
+
+def covering_window_bounds(bounds, transform, height, width):
+    """Floor-start / ceil-end integer pixel window guaranteed to cover `bounds` on a north-up grid.
+
+    Returns `(col_start, row_start, n_cols, n_rows)` bounded strictly to `[0, width]` and
+    `[0, height]`, or `None` if `bounds` does not intersect the raster extent.
+    """
+    if transform.b != 0 or transform.d != 0 or transform.a <= 0 or transform.e >= 0:
+        raise ValueError('covering_window_bounds requires an unrotated north-up transform.')
+    left, bottom, right, top = bounds
+    if left >= right or bottom >= top:
+        return None
+    col_start = max(0, int(math.floor((left - transform.c) / transform.a)))
+    col_stop = min(int(width), int(math.ceil((right - transform.c) / transform.a)))
+    row_start = max(0, int(math.floor((top - transform.f) / transform.e)))
+    row_stop = min(int(height), int(math.ceil((bottom - transform.f) / transform.e)))
+    if col_start >= col_stop or row_start >= row_stop:
+        return None
+    return col_start, row_start, col_stop - col_start, row_stop - row_start
+
+
+def exact_tile_coverage(geoms, sindex, win_transform, n_rows, n_cols):
+    """Compute exact planar polygon-cell intersection fractions on one north-up tile."""
+    if (win_transform.b != 0 or win_transform.d != 0
+            or win_transform.a <= 0 or win_transform.e >= 0):
+        raise ValueError(
+            'Exact coverage requires an unrotated north-up affine transform '
+            '(b == 0, d == 0, a > 0, e < 0).')
+
+    pixel_width = abs(win_transform.a)
+    pixel_height = abs(win_transform.e)
+    cell_area = pixel_width * pixel_height
+    minx = win_transform.c
+    maxy = win_transform.f
+    maxx = minx + n_cols * pixel_width
+    miny = maxy - n_rows * pixel_height
+    tile_bounds = (minx, miny, maxx, maxy)
+
+    coverage = np.zeros((n_rows, n_cols), dtype='float32')
+    candidate_ids = list(sindex.intersection(tile_bounds))
+    if not candidate_ids:
+        return coverage
+
+    local = shapely.intersection(
+        shapely.union_all(geoms[candidate_ids]), box(*tile_bounds)
+    )
+    if local.is_empty or shapely.area(local) == 0:
+        return coverage
+
+    for part in shapely.get_parts(local):
+        p_minx, p_miny, p_maxx, p_maxy = shapely.bounds(part)
+        col_min_coord = (p_minx - win_transform.c) / pixel_width
+        col_max_coord = (p_maxx - win_transform.c) / pixel_width
+        row_min_coord = (win_transform.f - p_maxy) / pixel_height
+        row_max_coord = (win_transform.f - p_miny) / pixel_height
+
+        row_start = max(0, int(np.floor(row_min_coord)) - 1)
+        row_stop = min(n_rows, int(np.ceil(row_max_coord)) + 2)
+        col_start = max(0, int(np.floor(col_min_coord)) - 1)
+        col_stop = min(n_cols, int(np.ceil(col_max_coord)) + 2)
+        if row_start >= row_stop or col_start >= col_stop:
+            continue
+
+        candidate_rows, candidate_cols = np.meshgrid(
+            np.arange(row_start, row_stop),
+            np.arange(col_start, col_stop),
+            indexing='ij',
+        )
+        x0 = win_transform.c + candidate_cols * win_transform.a
+        x1 = win_transform.c + (candidate_cols + 1) * win_transform.a
+        y0 = win_transform.f + candidate_rows * win_transform.e
+        y1 = win_transform.f + (candidate_rows + 1) * win_transform.e
+        cells = shapely.box(
+            np.minimum(x0, x1), np.minimum(y0, y1),
+            np.maximum(x0, x1), np.maximum(y0, y1),
+        ).ravel()
+        flat_rows = candidate_rows.ravel()
+        flat_cols = candidate_cols.ravel()
+
+        shapely.prepare(part)
+        full = np.asarray(shapely.covers(part, cells), dtype=bool)
+        values = np.zeros(len(cells), dtype='float32')
+        values[full] = 1.0
+
+        edge = ~full
+        if edge.any():
+            edge_intersects = edge & np.asarray(
+                shapely.intersects(part, cells), dtype=bool
+            )
+        else:
+            edge_intersects = edge
+        if edge_intersects.any():
+            clipped = shapely.area(
+                shapely.intersection(cells[edge_intersects], part)
+            )
+            values[edge_intersects] = np.clip(
+                clipped / cell_area, 0.0, 1.0
+            ).astype('float32')
+
+        np.add.at(coverage, (flat_rows, flat_cols), values)
+
+    return np.clip(coverage, 0.0, 1.0)
+
+
+# Floating-point polygon-clipping roundoff tolerance (distinct from real unsupported slivers).
+PARTITION_ROUNDOFF_TOL = 1e-9
+PARTITION_OVERLAP_ERROR_TOL = 1e-6
+
+
+def exact_parent_cell_soil_partition(
+    cell_marsh_geom,
+    target_ha_cell,
+    mx_sub_arr,
+    mx_sub_transform,
+):
+    """Partition one parent 10-arc-second cell's exact marsh polygon over intersecting 30 m Maxwell pixels.
+
+    Raises ValueError if total pixel-intersection weights exceed 1 + 1e-6 (detecting overlap
+    errors rather than silently rescaling). Snaps only float64 roundoff <= 1e-9 to 1.0 so any
+    substantive unsupported sliver remains unsupported and marks completeness False.
+    """
+    if cell_marsh_geom is None or cell_marsh_geom.is_empty or target_ha_cell <= 0.0:
+        return 0.0, 0.0, 0.0
+    marsh_area = float(shapely.area(cell_marsh_geom))
+    if marsh_area <= 0.0:
+        return 0.0, 0.0, 0.0
+    if mx_sub_arr is None or mx_sub_arr.size == 0:
+        return 0.0, float(target_ha_cell), 0.0
+
+    soc = np.asarray(mx_sub_arr, dtype=np.float64)
+    if np.isinf(soc).any():
+        raise ValueError('Salt-marsh SOC contains +/-inf values.')
+    finite = np.isfinite(soc)
+    if (finite & (soc < 0.0)).any():
+        raise ValueError('Salt-marsh SOC contains negative finite values.')
+    if not finite.any():
+        return 0.0, float(target_ha_cell), 0.0
+
+    rr, cc = np.nonzero(finite)
+    x0 = mx_sub_transform.c + cc * mx_sub_transform.a
+    x1 = x0 + mx_sub_transform.a
+    y0 = mx_sub_transform.f + rr * mx_sub_transform.e
+    y1 = y0 + mx_sub_transform.e
+    px_boxes = shapely.box(
+        np.minimum(x0, x1), np.minimum(y0, y1),
+        np.maximum(x0, x1), np.maximum(y0, y1),
+    )
+    shapely.prepare(cell_marsh_geom)
+    hits = np.asarray(shapely.intersects(cell_marsh_geom, px_boxes), dtype=bool)
+    if not hits.any():
+        return 0.0, float(target_ha_cell), 0.0
+
+    hit_areas = shapely.area(shapely.intersection(px_boxes[hits], cell_marsh_geom))
+    weights = hit_areas / marsh_area
+    w_sum = float(weights.sum())
+    if w_sum > 1.0 + PARTITION_OVERLAP_ERROR_TOL:
+        raise ValueError(
+            f'Intersecting pixel weights sum to {w_sum:.9f} > 1 + {PARTITION_OVERLAP_ERROR_TOL}; '
+            f'possible overlapping raster pixels or invalid geometry.')
+    if abs(1.0 - w_sum) <= PARTITION_ROUNDOFF_TOL:
+        w_sum = 1.0
+    supported_ha = float(target_ha_cell) * min(1.0, w_sum)
+    unsupported_ha = float(target_ha_cell) - supported_ha
+    if abs(unsupported_ha) <= PARTITION_ROUNDOFF_TOL * max(1.0, float(target_ha_cell)):
+        unsupported_ha = 0.0
+        supported_ha = float(target_ha_cell)
+    covered_soil_mg = float(target_ha_cell) * float((weights * soc[rr[hits], cc[hits]]).sum())
+    return supported_ha, unsupported_ha, covered_soil_mg
+
+
+def strict_series_sum(series):
+    """Sum a pandas Series strictly: returns NaN if any entry is NaN."""
+    s = pd.Series(series)
+    return np.nan if s.isna().any() else float(s.sum())
+
+
+def salt_marsh_stock_by_region_frame(region_ids, sums, id_col, area_atol=1e-9, area_rtol=1e-12):
+    """Build per-region salt-marsh stock frame preserving missing-soil NaN vs true zero."""
+    ids = [int(rid) for rid in region_ids]
+    rows = []
+    for rid in ids:
+        target_ha = float(sums['target_ha'][rid])
+        sup_ha = float(sums['supported_soil_ha'][rid])
+        unsup_ha = float(sums['unsupported_soil_ha'][rid])
+        area_tol = area_atol + area_rtol * abs(target_ha)
+        if abs(target_ha - (sup_ha + unsup_ha)) > area_tol:
+            raise ValueError(
+                f'Area identity failed for region {rid}: target={target_ha} '
+                f'vs supported+unsupported={sup_ha + unsup_ha} (tol={area_tol})')
+        agb = float(sums['agb'][rid])
+        bgb = float(sums['bgb'][rid])
+        soil_cov = float(sums['soil_covered'][rid])
+        complete = (target_ha == 0.0) or (unsup_ha <= PARTITION_ROUNDOFF_TOL * max(1.0, target_ha))
+        soil_complete = soil_cov if complete else np.nan
+        total_complete = (agb + bgb + soil_cov) if complete else np.nan
+        rows.append({
+            id_col: rid,
+            'salt_marsh_agb_c_total_mg': agb,
+            'salt_marsh_bgb_c_total_mg': bgb,
+            'salt_marsh_soil_c_covered_mg': soil_cov,
+            'salt_marsh_total_c_all_biomass_plus_covered_soil_mg': agb + bgb + soil_cov,
+            'salt_marsh_soil_c_total_mg': soil_complete,
+            'salt_marsh_total_c_stock_mg': total_complete,
+            'salt_marsh_target_ha': target_ha,
+            'salt_marsh_soil_supported_ha': sup_ha,
+            'salt_marsh_soil_unsupported_ha': unsup_ha,
+            'salt_marsh_soil_coverage_frac': (sup_ha / target_ha) if target_ha > 0.0 else np.nan,
+            'salt_marsh_soil_complete': bool(complete),
+        })
+    return pd.DataFrame(rows)
 
 
 def stock_by_region_frame(region_ids, sums, ecosystem, id_col):
@@ -408,12 +694,7 @@ def apply_rental_price(df_stock, stock_to_value, rental_scc, year, price_column)
 
 
 def combine_ecosystem_areas_and_stocks(area_frames, stock_frames, df_regions, id_col):
-    """One row per region: each habitat's area and per-pool stock, plus the two totals.
-
-    `area_frames` and `stock_frames` map ecosystem -> frame. An ecosystem absent from a mapping
-    contributes zero columns rather than dropping the region, which is how a run built without
-    seagrass still reports a coastal total.
-    """
+    """One row per region: each habitat's area, per-pool stock, coverage metadata, and totals."""
     df_combined = None
     for ecosystem in COASTAL_ECOSYSTEMS:
         if ecosystem not in area_frames:
@@ -426,76 +707,128 @@ def combine_ecosystem_areas_and_stocks(area_frames, stock_frames, df_regions, id
     area_cols = [f'{ecosystem}_area_ha' for ecosystem in COASTAL_ECOSYSTEMS]
     for ecosystem in COASTAL_ECOSYSTEMS:
         if ecosystem not in area_frames:
-            df_combined[f'{ecosystem}_area_ha'] = 0
-    df_combined[area_cols] = df_combined[area_cols].fillna(0)
+            df_combined[f'{ecosystem}_area_ha'] = 0.0
+    df_combined[area_cols] = df_combined[area_cols].fillna(0.0)
     df_combined['total_coastal_carbon_area_ha'] = df_combined[area_cols].sum(axis=1)
 
+    sm_meta_cols = [
+        'salt_marsh_soil_c_covered_mg',
+        'salt_marsh_total_c_all_biomass_plus_covered_soil_mg',
+        'salt_marsh_target_ha', 'salt_marsh_soil_supported_ha',
+        'salt_marsh_soil_unsupported_ha', 'salt_marsh_soil_coverage_frac',
+        'salt_marsh_soil_complete',
+    ]
     for ecosystem in COASTAL_ECOSYSTEMS:
         cols = stock_columns(ecosystem)
+        extra = [c for c in sm_meta_cols if ecosystem == 'salt_marsh' and ecosystem in stock_frames and c in stock_frames[ecosystem].columns]
         if ecosystem in stock_frames:
             df_combined = df_combined.merge(
-                stock_frames[ecosystem][[id_col] + cols], on=id_col, how='left')
+                stock_frames[ecosystem][[id_col] + cols + extra], on=id_col, how='left')
         else:
             for col in cols:
-                df_combined[col] = 0
-    all_stock_cols = [col for ecosystem in COASTAL_ECOSYSTEMS for col in stock_columns(ecosystem)]
-    df_combined[all_stock_cols] = df_combined[all_stock_cols].fillna(0)
-    df_combined['total_carbon_stock_mg'] = df_combined[
-        [f'{ecosystem}_total_c_stock_mg' for ecosystem in COASTAL_ECOSYSTEMS]].sum(axis=1)
+                df_combined[col] = 0.0
+
+    for ecosystem in COASTAL_ECOSYSTEMS:
+        no_hab = df_combined[f'{ecosystem}_area_ha'] == 0
+        for col in stock_columns(ecosystem):
+            df_combined.loc[no_hab, col] = df_combined.loc[no_hab, col].fillna(0.0)
+
+    complete_total_cols = [f'{ecosystem}_total_c_stock_mg' for ecosystem in COASTAL_ECOSYSTEMS]
+    df_combined['total_carbon_stock_mg'] = df_combined[complete_total_cols].sum(axis=1, skipna=False)
+    partial_cols = [
+        'mangrove_total_c_stock_mg',
+        'salt_marsh_total_c_all_biomass_plus_covered_soil_mg'
+        if 'salt_marsh_total_c_all_biomass_plus_covered_soil_mg' in df_combined.columns
+        else 'salt_marsh_total_c_stock_mg',
+        'seagrass_total_c_stock_mg',
+    ]
+    df_combined['total_carbon_stock_all_biomass_plus_covered_soil_mg'] = df_combined[partial_cols].sum(axis=1, skipna=False)
 
     return df_combined.merge(df_regions, on=id_col, how='left')
 
 
 def coastal_carbon_storage_value_frame(df_areas, df_price, value_frames, id_col, base_year):
-    """The marine-surface (r566) GEP frame: every habitat's storage value and their sum.
-
-    The per-ecosystem storage_value tasks own stock x price; this merges their totals rather
-    than recomputing them, so the same fact cannot drift between two places. A region absent
-    from an ecosystem's table carries no value there, matching the zero stock in the combined
-    table. Regions with no coastal habitat at all are dropped -- they are ocean rows, not
-    zero-value countries.
-    """
+    """Marine-surface (r566) GEP frame preserving missingness for incomplete soil regions."""
     df_gep = df_areas.copy()
     df_gep['year'] = base_year
     df_gep = df_gep.merge(df_price, on='year', how='left')
 
     for ecosystem in COASTAL_ECOSYSTEMS:
         value_col = f'{ecosystem}_storage_value'
-        df_gep = df_gep.merge(value_frames[ecosystem][[id_col, value_col]], on=id_col, how='left')
-        df_gep[value_col] = df_gep[value_col].fillna(0)
-    df_gep['coastal_carbon_storage_value'] = df_gep[
-        [f'{ecosystem}_storage_value' for ecosystem in COASTAL_ECOSYSTEMS]].sum(axis=1)
+        partial_col = f'{ecosystem}_storage_value_all_biomass_plus_covered_soil'
+        extra_cov = [partial_col] if partial_col in value_frames[ecosystem].columns else []
+        df_gep = df_gep.merge(value_frames[ecosystem][[id_col, value_col] + extra_cov], on=id_col, how='left')
+        no_hab = df_gep[f'{ecosystem}_area_ha'] == 0
+        df_gep.loc[no_hab, value_col] = df_gep.loc[no_hab, value_col].fillna(0.0)
+        for col in extra_cov:
+            df_gep.loc[no_hab, col] = df_gep.loc[no_hab, col].fillna(0.0)
+
+    val_cols = [f'{ecosystem}_storage_value' for ecosystem in COASTAL_ECOSYSTEMS]
+    df_gep['coastal_carbon_storage_value'] = df_gep[val_cols].sum(axis=1, skipna=False)
+    cov_cols = [
+        'mangrove_storage_value',
+        'salt_marsh_storage_value_all_biomass_plus_covered_soil'
+        if 'salt_marsh_storage_value_all_biomass_plus_covered_soil' in df_gep.columns
+        else 'salt_marsh_storage_value',
+        'seagrass_storage_value',
+    ]
+    df_gep['coastal_carbon_storage_value_all_biomass_plus_covered_soil'] = df_gep[cov_cols].sum(axis=1, skipna=False)
+    df_gep['coastal_carbon_complete'] = df_gep['coastal_carbon_storage_value'].notna()
 
     return df_gep[df_gep['total_coastal_carbon_area_ha'] > 0]
 
 
 def eez_storage_value_by_iso3(df_r566, region_label_col='eemarine_r566_label'):
-    """The marine surface reduced to the rows that carry a country's coastal value.
-
-    The r566 surface holds an `_EEZ` row per country AND land/territorial rows for the same
-    coast, so summing every row counts habitat that the EEZ row already carries. Keeping only
-    the `_EEZ` rows is a choice and the service's open question, not a cleanup step: the
-    EEZ-only total and the all-rows total answer different questions. The module writes the
-    EEZ-only figure. Summing the r566 table gives the all-rows figure.
-    """
+    """Marine surface reduced to `_EEZ` rows carrying complete value, partial subtotal, and coverage."""
     is_eez = df_r566[region_label_col].astype(str).str.endswith(EEZ_LABEL_SUFFIX)
-    return (df_r566[is_eez][['iso3_r250_label', 'coastal_carbon_storage_value']]
-            .rename(columns={'coastal_carbon_storage_value': 'value'}))
+    keep = ['iso3_r250_label', 'coastal_carbon_storage_value']
+    optional = [
+        'coastal_carbon_storage_value_all_biomass_plus_covered_soil',
+        'coastal_carbon_complete', 'salt_marsh_target_ha',
+        'salt_marsh_soil_supported_ha', 'salt_marsh_soil_unsupported_ha',
+        'salt_marsh_soil_coverage_frac',
+    ]
+    keep.extend([c for c in optional if c in df_r566.columns])
+    return df_r566[is_eez][keep].rename(columns={'coastal_carbon_storage_value': 'value'})
 
 
-def collapse_to_iso3_r250(df_value_by_iso3, df_r264):
-    """One row per country: the marine values joined onto the canonical r264 row per country.
+def collapse_to_iso3_r250(df_value_by_iso3, df_r264, positive_area_iso3=None):
+    """One row per country preserving NaN for incomplete-soil countries vs 0.0 for no-habitat countries."""
+    canonical = df_r264[df_r264['ee_r264_label'] == df_r264['iso3_r250_label']].copy()
+    has_eez = set(df_value_by_iso3['iso3_r250_label'].unique())
+    if positive_area_iso3 is not None:
+        missing_pos = sorted(set(positive_area_iso3) - has_eez)
+        if missing_pos:
+            raise ValueError(
+                f'Positive-area coastal countries unexpectedly omitted from EEZ value table: {missing_pos}')
 
-    The r264 correspondence splits large countries into sub-regions, so it is filtered to
-    `ee_r264_label == iso3_r250_label` first -- without that, the join repeats a split country
-    once per sub-region and the sum multiplies its value. Countries with no coastal value
-    report zero rather than dropping out of the table.
-    """
-    canonical = df_r264[df_r264['ee_r264_label'] == df_r264['iso3_r250_label']]
     df_merged = canonical.merge(df_value_by_iso3, on='iso3_r250_label', how='left')
-    df_merged['value'] = df_merged['value'].fillna(0)
+    no_coastal = ~df_merged['iso3_r250_label'].isin(has_eez)
+    df_merged.loc[no_coastal, 'value'] = 0.0
+    pcol = 'coastal_carbon_storage_value_all_biomass_plus_covered_soil'
+    if pcol in df_merged.columns:
+        df_merged.loc[no_coastal, pcol] = 0.0
+    if 'coastal_carbon_complete' in df_merged.columns:
+        df_merged.loc[no_coastal, 'coastal_carbon_complete'] = True
+    for ha_col in ('salt_marsh_target_ha', 'salt_marsh_soil_supported_ha', 'salt_marsh_soil_unsupported_ha'):
+        if ha_col in df_merged.columns:
+            df_merged.loc[no_coastal, ha_col] = 0.0
 
-    metadata_cols = [c for c in df_merged.columns if c not in ('iso3_r250_label', 'value')]
-    agg = {'value': 'sum'}
+    agg = {'value': strict_series_sum}
+    if pcol in df_merged.columns:
+        agg[pcol] = strict_series_sum
+    if 'coastal_carbon_complete' in df_merged.columns:
+        agg['coastal_carbon_complete'] = 'all'
+    for ha_col in ('salt_marsh_target_ha', 'salt_marsh_soil_supported_ha', 'salt_marsh_soil_unsupported_ha'):
+        if ha_col in df_merged.columns:
+            agg[ha_col] = 'sum'
+    metadata_cols = [c for c in df_merged.columns if c not in agg and c != 'iso3_r250_label']
     agg.update({c: 'first' for c in metadata_cols})
-    return df_merged.groupby('iso3_r250_label', as_index=False).agg(agg)
+    out = df_merged.groupby('iso3_r250_label', as_index=False).agg(agg)
+    if 'salt_marsh_target_ha' in out.columns and 'salt_marsh_soil_supported_ha' in out.columns:
+        out['salt_marsh_soil_coverage_frac'] = np.where(
+            out['salt_marsh_target_ha'] > 0,
+            out['salt_marsh_soil_supported_ha'] / out['salt_marsh_target_ha'],
+            np.nan,
+        )
+    return out

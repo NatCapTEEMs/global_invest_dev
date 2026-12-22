@@ -14,12 +14,14 @@ only. The figure it reports is the carbon standing in the base year, not a flow 
 
 ## Source
 
-The write-up is `Global_Climate_Regulation_Coastal_Carbon.docx` in the shared folder of current
-write-ups (version of 28 October 2026). The authors' current code is the `develop_yanxu` branch at
-`eff0d0b` (2 September 2026). The later `ef89219` leaves the module unchanged. The library takes
-two changes from it: soil carbon to the top 30 cm, and the GlobalSeagrass 2019-2020 extent with
-one density per pool. The library keeps its own habitat coverage for mangrove and salt marsh and
-leaves out the authors' price sensitivities, so those two differ from `eff0d0b` by design.
+The source is the [current shared coastal-carbon method](https://docs.google.com/document/d/1L5jGqwIXe3eeqWLxkA-Fqav9qf4b0OT3/edit),
+read on 21 December 2026. The mangrove root-biomass update incorporates the Beck V3 climate
+lookup from [PR 39](https://github.com/NatCapTEEMs/global_invest_dev/pull/39)
+(`8867b770723fbc750fdbf37c91d9d37f1655c90b`, targeting `develop_yanxu`, authored by Yanxu Long).
+Soil is valued to 30 cm, seagrass uses the GlobalSeagrass 2019-2020 extent, mangrove and salt
+marsh use exact planar within-cell polygon coverage on the 10 arc-second grid, and salt-marsh
+soil uses Maxwell et al. (2024) version 2 native 0-30 cm AOA-masked tiles with explicit missing
+values (`NaN`) where soil coverage is incomplete.
 
 ## Method
 
@@ -68,8 +70,8 @@ tiles run through both passes, the densest among them, the EEZ hectares agree wi
 
 Density is resolved per pixel for mangrove and salt marsh, and is one value per pool for
 seagrass. Every pool is reported in Mg C per hectare. Soil carbon throughout is the stock in the
-top `coastal_carbon_soil_depth_cm` (30 cm). The mangrove and salt marsh soil products, and the
-latitude fallbacks below, report the top `coastal_carbon_soil_source_depth_cm` (100 cm) and are
+top `coastal_carbon_soil_depth_cm` (30 cm). The mangrove soil product and the
+latitude values below report the top `coastal_carbon_soil_source_depth_cm` (100 cm) and are
 taken as a linear share of that profile, 30/100. The seagrass soil density is already a top-30 cm
 value and is used as it is.
 
@@ -78,20 +80,36 @@ value and is used as it is.
 roughly 42°, and the floor is what stops it going negative beyond that). Below-ground biomass is
 AGB times the
 IPCC zone-specific root-to-shoot ratio [@ipcc2014]: 0.49 in the wet tropics, 0.29 in the dry
-tropics, 0.96 subtropical, with the tropical boundary at |lat| = 23.5° and the wet/dry split at
-2000 mm mean annual precipitation. Biomass converts to carbon at 0.48 for AGB [@hamilton2018] and
+tropics and 0.96 subtropical. The current calculation assigns these ratios from the native
+30-arc-second Beck V3 Köppen-Geiger map for 1991-2020. Codes 1, 2 and 3 receive 0.49;
+4, 5, 6, 7 and 9 receive 0.29; and 8, 11, 12, 14, 15 and 26 receive 0.96.
+These class assignments are implementation assumptions, including codes 8 and 26 as project
+proxies. Biomass converts to carbon at 0.48 for AGB [@hamilton2018] and
 0.39 for BGB [@howard2014]. Soil carbon is read from the Sanderman 30 m mangrove soil map
-[@sanderman2018]. Where no precipitation raster is supplied the whole tropics take the wet ratio.
-Where no soil raster is supplied, soil falls back to a latitude step function for the top 1 m,
-400 Mg C/ha within 10° of the equator down to 250 Mg C/ha poleward of 25°, which at 30 cm is 120
-down to 75 Mg C/ha.
+[@sanderman2018].
+
+The climate map is named by `mangrove_koppen_path`. A named missing file stops the task.
+Each mangrove cell centre samples the containing native climate cell without resampling its
+categorical value. For code 0, the nearest nonzero climate cell centre within approximately
+5 km is used, with a cosine-latitude adjustment to longitude distance. Remaining gaps and
+unmapped codes receive 0.49 below 23.5° absolute latitude and 0.96 elsewhere. The search and
+fallback are implementation assumptions documented in the shared method. The current account
+does not use the legacy precipitation-threshold option. Mangrove soil uses the Sanderman map;
+the optional latitude fallback in the function is not the soil source used by this refresh.
 
 **Salt marsh.** Above-ground biomass is the Chmura median of 5 t/ha [@chmura2003], raised by a
 factor of 1.2 below |lat| = 25° for tropical productivity. Below-ground biomass is 2.5 times AGB,
 for the extensive root systems of tidal marsh. Carbon fractions are 0.45 for AGB and 0.41
-for BGB. Soil carbon is read from the Maxwell MarSOC map of tidal marsh soils [@maxwell2024]. The
-fallback step function runs the other way from mangrove, 180 Mg C/ha for the top 1 m within 20°
-of the equator up to 350 Mg C/ha poleward of 45°, which at 30 cm is 54 up to 105 Mg C/ha.
+for BGB. Soil carbon uses the published Maxwell et al. (2024) version 2 native 0-30 cm
+Area-of-Applicability (AOA) masked 30 m tiles (`pred0_aoa.zip` and `GRID.zip`, Zenodo record
+`17631101`, Float32 Mg C/ha, `NaN` nodata), read directly without 0.3 depth scaling and without
+latitude-band fallback. Two antimeridian-wrapped tiles (`180W_20S`, `180W_50N`) are shifted by
+-360° with sub-pixel seam trimming to match `GRID.zip` with zero overlap. Each parent 10
+arc-second cell's exact marsh polygon is partitioned over intersecting 30 m Maxwell pixels into
+supported and unsupported hectares. Any region with unsupported salt-marsh soil retains `NaN`
+for complete soil carbon and complete total coastal carbon (never zero), while reporting
+`salt_marsh_soil_c_covered_mg` and `salt_marsh_total_c_all_biomass_plus_covered_soil_mg`
+separately as explicit partial diagnostics.
 
 **Seagrass.** The extent records presence only, with no genus or meadow type, so every mapped
 pixel takes the same densities. Biomass carbon is the Gomis global mean, 1.55 Mg C/ha
@@ -102,13 +120,19 @@ total is 25.75 Mg C/ha.
 
 ### Stock
 
-For mangrove and salt marsh, stock is accumulated pixel by pixel on the 10 arc-second grid. Each
-pixel's density is evaluated at its latitude, multiplied by the hectares of habitat in that cell,
-and added to the marine region it falls in. The hectares are the cell's area times the share of
-the cell the habitat covers, measured by burning the polygons on a grid ten times finer in each
-direction (so to 1/100 of a cell). A pixel counts only where that share is positive, a region id
-is present and the cell has area. A no-data pixel inside a soil raster contributes zero soil
-rather than a missing value, and its biomass still counts. The pass runs in row blocks and skips
+For mangrove and salt marsh, stock is accumulated pixel by pixel on the 10 arc-second grid.
+Each pixel's density is evaluated at its latitude, multiplied by the hectares of habitat in that
+cell, and added to the marine region it falls in. The hectares are the cell's area times the exact
+planar share of the cell the habitat polygon covers (`exact_tile_coverage`, superseding the
+earlier 10x supersampling approximation). A pixel counts only where that share is positive, a
+region id is present, and the cell has area. For mangrove, a no-data pixel inside the Sanderman
+soil raster contributes zero soil while logging missing hectares. For salt marsh, Maxwell v2
+missing soil (`NaN`) is never treated as zero: unsupported hectares are tracked explicitly per
+region and propagate `NaN` to complete soil and complete coastal-carbon totals. Region-level
+area conservation is verified within float64 summation tolerance (`atol = 1e-9 ha` plus
+`rtol = 1e-12 * abs(target_ha)`), and raster-reference consistency is verified with
+`rtol = 1e-12, atol = 1e-9`, with a pre-assertion JSON audit saved beside the stock table. The
+climate-class search and fallback follow the rules above. The pass runs in row blocks and skips
 any block the habitat does not reach.
 
 For seagrass, stock is each region's mapped hectares multiplied by each pool's density.
@@ -120,9 +144,10 @@ figure, so it cannot drift away from the parts it is printed beside.
 ### Price and valuation
 
 The price is the annual rental social cost of carbon for the base year, read from the carbon
-price series (`carbon_prices.xlsx`) under the run's price convention, the same series and
-convention terrestrial carbon uses, so the two carbon services are priced identically. GEP is
-then
+price series (`carbon_prices.xlsx`) under the run's price convention, at full precision,
+13.185088586933462 for 2019, as in the authors' submitted table. Their text prints it as \$13.19.
+Terrestrial carbon takes the same series price rounded to \$13.19, as its authors do, 0.037 percent
+higher. GEP is then
 
 $$
 \text{GEP}_{\text{coastal carbon}} = \text{carbon stock (Mg C)} \times \text{rental SCC (\$ per Mg C)}
@@ -130,7 +155,7 @@ $$
 
 applied pool by pool, so the written table carries a value for above-ground, below-ground and soil
 carbon as well as the habitat total. The year and the price used travel in the table beside the
-values.
+values. A rounded price changes valuation proportionally but cannot fill missing soil coverage.
 
 ### Collapse to one row per country
 
@@ -161,9 +186,13 @@ gives, and the module does not compute it. The arithmetic of the distinction is 
 
 ## Sensitivity worth naming
 
-The latitude fallbacks, mangrove soil without the Sanderman raster, salt marsh soil without
-MarSOC, and the mangrove root ratio without a precipitation raster, change the number a run
-produces. Which source each run used is written to the log at the point the raster is aligned.
+Soil sources, climate assignment, and salt-marsh AOA coverage affect the result. The current
+mangrove run uses Sanderman soil, Beck V3 climate classes, and exact planar cell coverage.
+Salt-marsh soil uses Maxwell et al. (2024) version 2 native 0-30 cm AOA-masked tiles, which
+cover 11.78% of global mapped `GLC_FCS30D` salt-marsh area (100,857.80 ha of 856,209.18 ha)
+because Maxwell predicts strictly on Worthington et al. (2024) tidal marshes within +/-60 deg
+and masks pixels outside the model Area of Applicability. Unsupported salt-marsh soil remains
+missing (`NaN`).
 
 ## Outputs
 
@@ -186,32 +215,34 @@ Then, across habitats:
 ## Coverage
 
 The published table is one row for each of the account's 250 countries, base year 2019, in 2019
-USD, at the 2019 rental rate of \$13.19 per Mg C. 170 carry a value, totalling
-\$6,593,296,170.32, and 80 are zero, every one a country with no EEZ row. None is missing. The table comes from a run on the current
-configuration, soil to 30 cm and the 2019-2020 seagrass map, on 2 November 2026.
+USD, using the full-precision 2019 rental rate (`13.185088586933462`). The 22 December 2026
+exact-area and Maxwell v2 refresh has 127 complete countries (47 positive totalling
+\$213,080,908.92 and 80 zero-habitat countries) and 123 incomplete countries (`coastal_carbon_gep`
+is `NaN`, `coastal_carbon_complete` is `False`) because every country with mapped `GLC_FCS30D`
+salt marsh has unsupported Maxwell v2 AOA soil area (11.78% supported globally, 100,857.80 ha of
+856,209.18 ha). The global complete coastal-carbon total is therefore undefined (`NaN`). A
+separate partial diagnostic column (`coastal_carbon_gep_all_biomass_plus_covered_soil`) sums to
+\$5,795,343,941.69 across all 250 countries and is explicitly not a complete global total.
 
 ## Reproduction
 
-The authors' submitted per-country file matches the library's EEZ-side areas for mangrove and
-salt marsh in all 250 countries, within 3e-8 ha. With their seagrass extent and soil depth, the
-library's EEZ seagrass hectares equal their file in every country, 13,431,380.650 ha in total,
-within the 1.4e-9 by which the two pixel-area formulas differ. The library's total is
-\$6,593,296,170.32 against their \$6,596,701,698.48, 0.052 percent lower. The gap is in mangrove
-and salt marsh, with the sign and size of the coverage difference below.
+Across all 127 complete countries (47 positive mangrove/seagrass countries and 80 zero-habitat
+countries), the refreshed library total (\$213,080,908.92) matches the 21 December 2026 author
+Results (\$213,080,908.87 on the same 127 countries) within \$0.05 globally and at most \$0.041
+in any single country (pure sheet rounding precision). On the 123 salt-marsh countries, the
+author Results (\$6,591,056,563.64 across all 250 countries) used unverified latitude-band
+constants (`180/220/250/350 Mg C/ha` scaled by 0.3) instead of the Maxwell v2 tiles, leaving
+the partial covered-soil sum \$795,712,621.95 below the author total.
 
 ## What is open
 
-- Mangrove and salt marsh coverage. The library measures the share of a cell each habitat covers
-  on a grid ten times finer, and the authors' `eff0d0b` computes the exact polygon share of each
-  cell. The two give different hectares in the stock, and the difference stays open. It is not a
-  tolerance.
+- Salt-marsh soil coverage outside Maxwell v2 AOA and Worthington et al. (2024) +/-60 deg extent.
+  Under the accepted explicit-missingness convention, the 123 incomplete countries remain `NaN`
+  until a harmonized extent or empirically documented soil fill is agreed.
 - The price sensitivities at 1, 1.5, 2.5 and 3 percent in the authors' table are not computed.
 - The overlaps (review decision 13). Spawn biomass is positive at sampled mangrove points, so
   mangrove biomass may also be counted in terrestrial carbon, but that overlap is not quantified.
   Whether and how the account nets it out is open, together with the EEZ-only scope above. The
   overlapping UNEP-WCMC polygons are no longer read.
-- The salt marsh soil raster (MarSOC) and the precipitation raster are configured but are in
-  neither the laptop base_data nor the MSI one, so a run there uses the latitude fallback for salt
-  marsh soil and the wet-tropics ratio for mangrove roots, as before.
 
 ## References
