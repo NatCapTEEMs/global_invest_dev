@@ -5,11 +5,16 @@ from global_invest import utilities
 
 from global_invest.renewable_energy_provision import renewable_energy_provision_functions as rf
 
+LCOE_TABLE_REF_PATH = 'global_invest/renewable_energy_provision/IRENA_LCOE.csv'
+
 
 def publish_inputs(p):
     """Every task's first line: the renewable-energy valuation's es_config and es_parameters rows (defaults layer --
     a caller-set value wins) plus the shared country references and the results registry."""
     utilities.hydrate_es_config(p, 'renewable_energy_provision', log=hb.log)
+    # The levelized costs are a small definitions table tracked with the library, so each project
+    # takes its own copy, the way it does for the settings files.
+    utilities.seed_input_template(p, LCOE_TABLE_REF_PATH, hb.log)
     utilities.hydrate_es_parameters(p, 'renewable_energy_provision', log=hb.log)
     utilities.initialize_country_paths(p, simplified='30sec')
     if not hasattr(p, 'results'):
@@ -32,34 +37,40 @@ def gep_preprocess(p):
         return p
     pass # NYI
 
-def write_published(df, path, one_row_per_country=False):
-    """Write a country table in the published shape, renaming on the way out only: the frame
-    keeps the source's `Year` because the split and the map merge read it, while the published
-    table uses the lowercase `year` every other service writes.
+def published_table(p, df):
+    """A keyed value table on the account's country list, one row per country.
 
-    With one_row_per_country, the per-technology rows collapse to the account's shape, one row
-    per country with the technologies summed; otherwise any downstream join on iso3 multiplies
-    each country by its technology count. The collapse groups on the country keys only, because
-    the technology, its price and its generation differ per row by construction. The
-    per-technology detail is what the three subservice tables are for.
+    A country the service has no value for is blank, which is not the same as a zero: zero says
+    the levelized cost was at or above the price.
     """
-    published = df.rename(columns={'Year': 'year'})
-    published = published[utilities.published_country_columns(
-        published, 'renewable_energy_provision')]
-    if one_row_per_country:
-        keys = [c for c in utilities.GEP_COUNTRY_ATTR_COLS + ['year']
-                if c in published.columns]
-        # min_count=1: a country whose every technology is missing stays missing. A bare
-        # sum() maps an all-NaN group to 0, which would publish unmeasured countries as zero
-        # renewable value.
-        published = (published.groupby(keys, dropna=False, as_index=False)
-                     ['renewable_energy_provision_gep'].sum(min_count=1))
-    hb.df_write(published, path, index=False)
+    countries = utilities.collapse_countries_to_r250(p.df_countries)
+    table = countries.merge(df, on='iso3_r250_label', how='left')
+    utilities.assert_join_coverage(
+        table, 'renewable_energy_provision_gep',
+        int(df['renewable_energy_provision_gep'].notna().sum()),
+        'renewable_energy_provision', log=hb.log)
+    table['year'] = int(p.gep_base_year)
+    return table
+
+
+def gep_calculation_signature(p):
+    """What the published tables are made from, so a change of base year, input, country list or
+    code rebuilds them. The wording of the cost table's source note is left out: no value
+    depends on it."""
+    settings, inputs = utilities._service_settings_and_inputs(
+        p, 'renewable_energy_provision', ignore=('renewable_energy_provision_lcoe_source',))
+    settings['gep_base_year'] = int(p.gep_base_year)
+    for name in ('gep_quantity_input_path', 'gep_price_input_path', 'df_countries_csv_path',
+                 'gdf_countries_vector_simplified_path'):
+        inputs[name] = utilities.file_fingerprint(str(getattr(p, name)))
+    return utilities._signature(settings, inputs,
+                                light_inputs=[__file__, rf.__file__, utilities.__file__])
 
 
 def gep_calculation(p):
-    """GEP valuation for renewable energy: each resource's generation priced at the country-year
-    electricity price and scaled by nature's share of the resource rent, one CSV per resource."""
+    """GEP valuation for renewable energy: each resource's generation times the margin of the
+    electricity price over its levelized cost, floored at zero. One CSV per resource and one for
+    the three summed."""
     publish_inputs(p)
     service_results = {'gep_by_country_base_year': os.path.join(
         p.cur_dir, "renewable_energy_provision_gep_by_country_base_year.csv")}
@@ -71,42 +82,37 @@ def gep_calculation(p):
 
     if not p.run_this:
         return p
-    output_paths = ([service_results['gep_by_country_base_year']]
-                    + [s['gep_by_country_base_year'] for s in subservices.values()])
-    if hb.path_all_exist(output_paths):
+    gpkg_path = service_results['gep_by_country_base_year'].replace('.csv', '.gpkg')
+    outputs = ([service_results['gep_by_country_base_year']]
+               + [s['gep_by_country_base_year'] for s in subservices.values()] + [gpkg_path])
+    # Outputs made by the earlier hydropower-share method carry no signature, so they are rebuilt
+    # rather than republished.
+    signature = gep_calculation_signature(p)
+    signature_path = os.path.join(p.cur_dir, 'run_signature.json')
+    reason = utilities.outputs_reuse_reason(outputs, signature, signature_path)
+    if reason is None:
         hb.log("All results already exist. Skipping GEP calculation for renewable energy provision.")
         return
-    hb.log("Starting GEP calculation for renewable energy provision.")
+    hb.log(f"Starting GEP calculation for renewable energy provision: {reason}.")
 
-    generation_frames = rf.generation_by_technology(hb.df_read(p.gep_quantity_input_path))
-    df_price = rf.price_in_usd_per_gwh(hb.df_read(p.gep_price_input_path))
-    priced_frames = rf.merge_price_onto_generation(df_price, generation_frames)
-    # The region map rides the IRENA table itself, so the fill needs no second source.
-    regions = hb.df_read(p.gep_quantity_input_path)[['Country', 'Sub-region', 'Region']]
-    df_valued = rf.valued_generation(priced_frames, hb.df_read(p.gep_attribution_input_path),
-                                     country_regions=regions)
-    df_gep = rf.base_year_valued_rows(df_valued, int(p.gep_base_year))
+    df_valued = rf.valued_generation(
+        hb.df_read(p.gep_quantity_input_path), hb.df_read(p.gep_price_input_path),
+        hb.df_read(p.renewable_energy_provision_lcoe_input_path), int(p.gep_base_year))
 
-    # The source is keyed by ISO3 strings, so the join matches on the r250 label. One row per
-    # country: r264 splits large countries, so the correspondence is collapsed before the join.
-    ee_r264_to_250 = utilities.collapse_countries_to_r250(p.df_countries)
-    valued_rows_before_join = int(df_gep['renewable_energy_provision_gep'].notna().sum())
-    df_gep = hb.df_merge(ee_r264_to_250, df_gep,
-                         left_on='iso3_r250_label', right_on='iso3_r250_label', how='left')
-    utilities.assert_join_coverage(df_gep, 'renewable_energy_provision_gep',
-                                   valued_rows_before_join, 'renewable_energy_provision', log=hb.log)
-
-    write_published(df_gep, service_results['gep_by_country_base_year'],
-                    one_row_per_country=True)
-    by_resource = rf.split_by_resource(df_gep)
+    df_gep = published_table(p, rf.value_by_country(df_valued))
+    hb.df_write(df_gep[utilities.published_country_columns(df_gep, 'renewable_energy_provision')],
+                service_results['gep_by_country_base_year'], index=False)
     for subservice, technology in rf.SUBSERVICE_TECHNOLOGIES.items():
-        write_published(by_resource[technology],
-                        subservices[subservice]['gep_by_country_base_year'])
+        table = published_table(p, df_valued[df_valued['Resource'] == technology])
+        table['Resource'] = technology
+        hb.df_write(table[utilities.published_country_columns(table, 'renewable_energy_provision')],
+                    subservices[subservice]['gep_by_country_base_year'], index=False)
 
-    # Map only: the r264-expanded boundaries, each sub-region carrying its country's value.
+    # Map only: the r264 boundaries, each canonical country row carrying its country's value.
     gdf = hb.df_merge(p.gdf_countries_simplified, df_gep, how='outer',
                       left_on='ee_r264_id', right_on='ee_r264_id')
-    gdf.to_file(service_results['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
+    gdf.to_file(gpkg_path, driver='GPKG')
+    utilities.write_outputs_signature(signature, signature_path)
 
     value_gep_base_year = df_gep['renewable_energy_provision_gep'].sum()
     hb.log(f"Total GEP value for base year {int(p.gep_base_year)}: {value_gep_base_year}")

@@ -14,86 +14,140 @@ format:
 # Renewable Energy Provision
 
 Renewable energy provision values the electricity a country generates from wind, sun and
-geothermal heat, and attributes to nature the part of that value the resource itself provided
-rather than the turbines, panels and grid that capture it. The base year is 2019. Solar, wind and
-geothermal are three rows of the account, computed in this one module.
+geothermal heat, and attributes to nature what is left of the electricity price once the cost of
+generating it is paid. The base year is 2019. Solar, wind and geothermal are three rows of the
+account, computed in this one module.
 
 ## Source
 
-The write-up is `Renewable_Energy_Provisions.docx` in the shared folder of current write-ups
-(version of 28 October 2026). The registered author code is
-`jacob-harr/gep_renewable_energy_production` at `cead3eb` (6 October 2026). The library does not
-port that revision's share, as the section on the rent share explains.
+The method is the levelized-cost resource rent agreed for the account. This module independently
+reproduces the author's December 2026 calculation in `jacob-harr/gep_renewable_energy_production`.
+The saved comparison used `ce194f3` (9 December 2026); the source review of `6f1a002` on
+22 December found the same 47 cost entries. The older 17 November write-up described the
+capacity-factor method. The 18 December method draft instead uses the author's LCOE table.
+
+The cost sources are established. Of the 47 entries, 43 come from *Renewable Power Generation
+Costs in 2019*, already expressed in real 2019 USD. These include the country and regional wind
+costs, the country photovoltaic costs and the global geothermal cost. The other four global
+entries come from the 2019 observations in *Renewable Power Generation Costs in 2022*, whose
+monetary units are 2022 USD. The author's saved conversion table records their conversion to
+2019 USD: photovoltaic 0.066 to 0.058, solar thermal 0.234 to 0.204, onshore wind 0.047 to
+0.041 and offshore wind 0.091 to 0.079 USD/kWh. The module reads the resulting 2019-dollar
+column and does not apply another conversion. The exact historical index is not documented
+in the saved conversion table; rounded pairs alone do not identify it uniquely.
 
 ## Data and Methods
 
-Three resources are valued separately and summed: wind, solar and geothermal. For each, IRENA
-reports the electricity a country generated, in gigawatt hours. IRENA splits each resource across
-sub-technologies and producer types, which are summed to one figure per country, resource and
-year.
+Three inputs are used:
 
-That generation is priced at the World Bank electricity price series, which arrives in US cents
-per kilowatt-hour and is converted to dollars per gigawatt hour.
+| Input | Source | Unit | Year |
+|---|---|---|---|
+| Electricity generation | IRENA statistics, by country, sub-technology and producer type | GWh in the calendar year | 2019 |
+| Electricity price | World Bank Doing Business, price of electricity, DB16-20 methodology | US cents per kWh | 2019 |
+| Levelized cost of electricity | The author's table of IRENA costs, `IRENA_LCOE.csv`, from the 2019 and 2022 cost reports | 2019 USD per kWh | Plants commissioned in 2019; four global entries converted from 2022 dollars |
+
+For country $c$ and resource $r$,
 
 $$
-\text{GEP}_{\text{renewable}} = \sum_{c,r} \text{Generation}_{c,r} \cdot \text{Price}_{c}
-\cdot \lambda_{c}
+\text{GEP}_{c,r} = Q_{c,r} \cdot \max\left(P_c - \text{LCOE}_{c,r},\ 0\right)
 $$
 
-for country $c$ and resource $r$.
+where $Q$ is generation in GWh, and $P$ (the price) and LCOE (the levelized cost) are in US dollars
+per GWh. The same
+number is $Q \cdot P \cdot \lambda$ with $\lambda = \max(P - \text{LCOE}, 0) / P$, which the
+technology tables report as `nat_contrib`. `nat_contrib_unfloored` is the share before the floor.
 
-## The rent share
+- **Units.** Cents per kWh are multiplied by 10,000 and dollars per kWh by 1,000,000, so both are
+  dollars per GWh.
+- **Dollars.** Values are in 2019 US dollars at market exchange rates, with no purchasing-power
+  conversion and no deflation in the module. Source tracing distinguishes the 43 costs already
+  in 2019 dollars from the four global costs converted before entering the module.
+- **Sub-technologies.** Onshore and offshore wind have separate costs, and so do photovoltaic and
+  thermal solar. A country's cost is their mean, weighted by its own generation.
+- **Electricity only.** IRENA's direct heat output, reported in terajoules, is outside the
+  account. For geothermal this leaves out district heating and other direct uses.
 
-Generation times price is revenue, and most of that revenue pays for the equipment, the
-maintenance and the grid. The part attributable to the resource is what economists call the
-resource rent: what is left after every other factor of production has been paid. A wind farm's
-rent is what the wind contributes, once the turbines and the operators have been covered.
+## Which cost a country receives
 
-$\lambda_c$ is that share, computed by the module author with the Changing Wealth of Nations
-HYDROPOWER rent method (rent over revenue per country-year) and applied to all three
-technologies as a proxy, joined on country name and year. It is the same idea as the land rental
-rate crop provision uses, applied to an energy resource instead of to land.
+The table lists 47 costs: 40 for named countries, two for regions (offshore wind in Asia and in
+Europe) and five global ones, one per sub-technology. Each country takes, for each sub-technology, the first
+that exists:
 
-A country can come out at zero or below. That comes from the rent attribution, not from
-generation, so it is a country whose renewable generation earned no rent that year rather than a
-country that generated nothing. Those rows are dropped.
+1. its own row,
+2. a row for its cost region or a wider region,
+3. the median of the listed countries in its cost region, then in each wider region,
+4. the global row,
+5. the median of every row.
+
+Cost regions follow IRENA's cost reports. Russia, Turkey, the Caucasus and Central Asia form
+Eurasia, Mexico belongs to Central America and the Caribbean, and the Middle East falls back to
+the rest of Asia. The `lcoe_source` column names the step used, for the sub-technology that
+generated the most. Geothermal has only a global row, so one cost (\$0.0719 per kWh) applies to
+every country.
+
+## Zero and missing
+
+- **Zero** means the levelized cost is at or above the price, so there is no margin.
+- **Blank** means an input is missing, which in practice is the price. 33 solar, 21 wind and 1
+  geothermal producers have generation and no World Bank price.
+- **Not a producer** is also blank, with no generation in the table.
+
+The combined table sums the resources a country has values for, and is blank where it has none.
 
 ## Validation
 
-A fresh run on the cached inputs reproduces the saved tables: the 28 October 2026 regeneration
-left every valued country and all three per-technology tables byte-identical, changing only the
-combined table's fabricated zeros to missing. Three vintages of per-technology tables now exist
-and no two agree. The author repository's current outputs (revision cead3eb) carry the
-normalized-capacity-factor lambda: $193.2bn over 183 countries against this module's $173.5bn
-over 143, overlap correlations 0.90–0.93 per technology, every country this module values also
-valued there. The reference_outputs staged in base_data match neither (solar $80.0bn over 172,
-wind $45.6bn over 121, geothermal $9.0bn over 26). Which revision produced them is not
-determined. Which construction the account adopts is the open question below.
+The module reproduces the author's December output in every country after that output's rounding to
+whole dollars: 182 solar, 128 wind and 26 geothermal countries, with the same zeros and the same
+blanks. This shows that the calculation is the agreed one. It does not validate the assumptions
+below.
 
-## What is open
+## Limits
 
-The October meeting rejected the borrowed hydropower share and asked the author for supported
-resource rents, with explicit treatment of operating and capital costs (decision M10). The
-author's current code and write-up instead derive $\lambda$ from a per-technology normalised
-capacity factor, a third construction. The write-up does not state how a capacity factor maps to
-a rent share, and the document's own review comments question the premise. The supplied inputs
-carry no operating or capital costs, so a resource rent cannot yet be computed from them. Steve
-reviews the nature share in the tracker. Jacob was asked on 28 October, and the follow-up is held
-for that review. This module's numbers stay as they are until the share is decided.
-
-## References
-
-1. IRENA (2023). *Renewable Energy Statistics*. International Renewable Energy Agency.
-2. World Bank (2024). *The Changing Wealth of Nations: Revisiting the Measurement of
-   Comprehensive Wealth*.
+- **The price is what a business customer pays.** The World Bank series is the cost of electricity
+  for a standardized commercial warehouse. That can include transmission, distribution, retail
+  margins and taxes that a generator is never paid, so the margin can overstate the rent.
+- **The cost is for new plants.** A levelized cost spreads capital, including a normal return on
+  it, and operation over a plant's life. Such costs describe newly commissioned plants,
+  while the generation comes from every plant in operation.
+- **Solar cost type.** Fifteen of the 19 country photovoltaic costs match residential rooftop
+  systems in Table 3.3 of the 2019 cost report, at a 5% cost of capital. The other four match
+  utility-scale costs. National generation combines system types, and the held generation data
+  do not supply compatible residential, commercial and utility-scale weights. Distinguishing
+  photovoltaic from solar thermal in code does not resolve that cost-type mismatch. The agreed
+  table is retained as a proxy; no automatic replacement by utility-scale costs is made.
+- **Converted global costs.** The report editions, source dollar years and saved converted
+  entries are identified, but the historical conversion index and unrounded recipe remain
+  undocumented. The rounded pairs are consistent with US CPI-U; this is not proof of the
+  index used. The author's 22 December statement that no conversion was needed does not
+  explain the difference between the 2022-dollar source values and the selected input values.
+  Do not apply another deflator to the already selected 2019-dollar entries.
+- **The floor is one-sided.** It sets 57 solar and 6 wind countries to zero and keeps every
+  positive margin.
+- **Filled costs.** 161 of the 182 valued solar countries and 88 of the 128 wind countries use a
+  regional median for their main sub-technology, and 25 wind countries use the
+  global row.
 
 ## Coverage
 
-The published combined table is one row for each of the account's 250 countries, base year 2019,
-in 2019 USD. 143 carry a value, totalling \$173,493,644,889.46, and 107 have no retained positive
-estimate. The valuation keeps positive values only. The 2019 check found 48 negative technology
-rows dropped (23 solar, 20 wind, 5 geothermal), so a missing row does not say whether the inputs
-were absent or an estimate was computed and excluded. The table holds no zeros.
+Every table has one row for each of the account's 250 countries, base year 2019, in 2019 USD.
 
-The three technology tables list only their valued countries: solar 142 (\$54,410,978,171.74),
-wind 98 (\$112,524,374,333.31) and geothermal 21 (\$6,558,292,384.42).
+| Resource | Producers in 2019 | Valued | Of which zero | Total |
+|---|---|---|---|---|
+| Solar | 215 | 182 | 57 | \$51,417,790,329 |
+| Wind | 149 | 128 | 6 | \$163,932,377,778 |
+| Geothermal | 27 | 26 | 0 | \$7,506,015,804 |
+
+The combined table values 183 countries at \$222,856,183,912. Guadeloupe is the one geothermal
+producer without a price. France's geothermal record may include it. This is an
+inference, not something IRENA's table states: France reports 128 GWh from 16.15 MW, Guadeloupe
+109 GWh from 14.5 MW, and the two series move together.
+
+Before December 2026 this module used a rent share borrowed from hydropower. Its totals were
+\$54.41bn solar, \$112.52bn wind and \$6.56bn geothermal.
+
+## References
+
+1. IRENA (2024). *Renewable Energy Statistics 2024*. International Renewable Energy Agency.
+2. World Bank (2020). *Doing Business 2020*, Getting Electricity.
+3. IRENA (2020). *Renewable Power Generation Costs in 2019*. Source data workbook.
+4. IRENA (2023). *Renewable Power Generation Costs in 2022*. Source data workbook.

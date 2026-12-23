@@ -160,7 +160,7 @@ for k, v in p.results[service_label].items():
 
 ```
 
-Wind, solar and geothermal generation is valued at price times output times a resource-rent share borrowed from hydropower, giving $`{python} f"{total_agricultural_value:,.2f}"` in the base year, in 2019 US dollars. Which share replaces the borrowed one is open. The tables below aggregate that by income group, region, continent and subregion, and end with the per-country table the account reads.
+Wind, solar and geothermal generation is valued at the margin of the electricity price over the levelized cost of generation, floored at zero, giving $`{python} f"{total_agricultural_value:,.2f}"` in the base year, in 2019 US dollars. The price is a business customer's tariff and the cost is that of new plants, so the method page states what the margin can and cannot be read as. The tables below aggregate that by income group, region, continent and subregion, and end with the per-country table the account reads.
 
 ## GEP by Country in Base Year, mapped
 
@@ -209,7 +209,7 @@ for technology in ('solar', 'wind', 'geothermal'):
 p.gep_by_technology_base_year_table = pd.DataFrame(technology_rows)
 ```
 
-Solar, wind and geothermal are three rows of the account. Each technology's table lists only the countries it values, and the three sum to the combined total above.
+Solar, wind and geothermal are three rows of the account. Each technology's table lists every country, blank where it has no value and zero where the cost is at or above the price, and the three sum to the combined total above.
 
 ```{python}
 display(p.gep_by_technology_base_year_table)

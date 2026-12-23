@@ -1,200 +1,244 @@
 # -*- coding: utf-8 -*-
-"""Renewable-energy science: generation, priced, times nature's contribution share.
+"""Renewable-energy science: generation times the margin of price over levelized cost.
+
+The method is the author's LCOE resource rent (jacob-harr/gep_renewable_energy_production at
+ce194f3): GEP = Q x max(P - LCOE, 0). The region sets, the fallback order and the country names
+below ARE that method, so they live in code. The costs themselves are data, in IRENA_LCOE.csv.
 
 Nothing here opens a file. The task layer reads the three source tables (IRENA generation, the
-World Bank price series, the CWoN resource rents), hands the frames in and writes back what it
-gets, so every step below can be pinned on a hand-built input in the test suite.
+World Bank price series, the LCOE table), hands the frames in and writes back what it gets, so
+every step below can be pinned on a hand-built input in the test suite.
 """
-import numpy as np
 import pandas as pd
 
-# Subservice key -> the 'Group Technology' label IRENA gives that resource. Also the order the
-# per-resource frames are built and concatenated in.
+# Subservice key -> the 'Group Technology' label IRENA gives that resource.
 SUBSERVICE_TECHNOLOGIES = {
     'wind_energy_provision': 'Wind energy',
     'solar_energy_provision': 'Solar energy',
     'geothermal_energy_provision': 'Geothermal energy',
 }
-# The IRENA table splits each resource across sub-technologies and producer types; generation is
-# summed over both, within a country, year and resource.
-GENERATION_GROUP_COLUMNS = ['Year', 'ISO3 code', 'Country', 'Group Technology']
 GENERATION_COLUMN = 'Electricity Generation (GWh)'
-PRICE_COLUMN = 'Price (USD/GWh)'
-# The World Bank price series arrives in US cents per kilowatt-hour, and generation is in
-# gigawatt-hours: 1e6 kWh per GWh over 100 cents per USD leaves this factor.
+LCOE_COLUMN = 'LCOE_usd_2019_per_kwh'
+# The World Bank price arrives in US cents per kilowatt-hour and the LCOE in US dollars per
+# kilowatt-hour. Generation is in gigawatt-hours, 1e6 kWh each.
 CENTS_PER_KWH_TO_USD_PER_GWH = 10000.0
-# What a valued row carries, in write order. The country column is renamed to the r250 label
-# after the selection, so it stays first.
-VALUED_COLUMNS = ['ISO3 code', 'Country', 'Year', 'Group Technology', PRICE_COLUMN,
-                  GENERATION_COLUMN, 'nat_contrib', 'renewable_energy_provision_gep']
+USD_PER_KWH_TO_USD_PER_GWH = 1000000.0
+
+# IRENA's cost-report regions, where they differ from the UN regions the generation table carries.
+SOUTH_AMERICA = {'ARG', 'BOL', 'BRA', 'CHL', 'COL', 'ECU', 'FLK', 'GUF', 'GUY', 'PER', 'PRY',
+                 'SGS', 'SUR', 'URY', 'VEN'}
+EURASIA = {'ARM', 'AZE', 'GEO', 'KAZ', 'KGZ', 'RUS', 'TJK', 'TKM', 'TUR', 'UZB'}
+MIDDLE_EAST = {'ARE', 'BHR', 'IRN', 'IRQ', 'ISR', 'JOR', 'KWT', 'LBN', 'OMN', 'PSE', 'QAT', 'SAU',
+               'SYR', 'YEM'}
+EUROPE_EXTRA = {'CYP'}
+# Wider regions tried after a country's own cost region, in order.
+FALLBACK_REGIONS = {
+    'Middle East': ['Other Asia', 'Asia'],
+    'Other Asia': ['Asia'],
+    'Eurasia': ['Asia'],
+    'Europe': [],
+    'Africa': [],
+    'North America': ['Americas'],
+    'Central America and the Caribbean': ['Americas'],
+    'South America': ['Americas'],
+    'Oceania': [],
+}
+# What the LCOE table's `country` column can say: a country, a region, or 'global'.
+LCOE_COUNTRY_ISO3 = {
+    'Australia': 'AUS', 'Belgium': 'BEL', 'Brazil': 'BRA', 'Canada': 'CAN', 'China': 'CHN',
+    'Denmark': 'DNK', 'France': 'FRA', 'Germany': 'DEU', 'India': 'IND', 'Italy': 'ITA',
+    'Japan': 'JPN', 'Malaysia': 'MYS', 'Mexico': 'MEX', 'Netherlands': 'NLD',
+    'Republic of Korea': 'KOR', 'South Africa': 'ZAF', 'Spain': 'ESP', 'Sweden': 'SWE',
+    'Switzerland': 'CHE', 'Thailand': 'THA', 'Turkey': 'TUR', 'United Kingdom': 'GBR',
+    'United States': 'USA', 'Viet Nam': 'VNM',
+}
+LCOE_REGION_LABELS = set(FALLBACK_REGIONS) | {'Asia', 'Americas'}
+LCOE_GLOBAL_LABEL = 'global'
 
 
-def generation_by_technology(df_generation):
-    """One generation frame per valued resource, summed over sub-technology and producer type.
+def cost_region(iso3, un_region, un_subregion):
+    """The IRENA cost-report region of a country, from its ISO3 code and UN region."""
+    if iso3 in EURASIA:
+        return 'Eurasia'
+    if iso3 in MIDDLE_EAST:
+        return 'Middle East'
+    if iso3 in EUROPE_EXTRA or un_region == 'Europe':
+        return 'Europe'
+    if un_region in ('Africa', 'Oceania'):
+        return un_region
+    if un_region == 'Asia':
+        return 'Other Asia'
+    if un_subregion == 'Northern America':
+        return 'North America'
+    if iso3 in SOUTH_AMERICA:
+        return 'South America'
+    return 'Central America and the Caribbean'
+
+
+def generation_by_subtechnology(df_generation, base_year):
+    """Base-year generation of the valued resources, summed over producer type.
+
+    Onshore and offshore wind, and photovoltaic and thermal solar, stay apart because each
+    carries its own levelized cost.
 
     Args:
         df_generation (pd.DataFrame): the IRENA table, one row per country, year, technology,
             sub-technology and producer type.
-
-    Returns:
-        list: a frame per entry of SUBSERVICE_TECHNOLOGIES, in that order. Fossil and other
-        non-valued technologies are dropped by keeping only those labels.
-    """
-    aggregated = df_generation.groupby(GENERATION_GROUP_COLUMNS,
-                                       as_index=False)[GENERATION_COLUMN].sum()
-    return [aggregated[aggregated['Group Technology'] == technology]
-            for technology in SUBSERVICE_TECHNOLOGIES.values()]
-
-
-def price_in_usd_per_gwh(df_price):
-    """The World Bank price series converted to USD per GWh, on the column names the join uses.
-
-    Args:
-        df_price (pd.DataFrame): Economy ISO3, Economy Name, Year and Price in US cents per kWh.
-
-    Returns:
-        pd.DataFrame: the same rows with the price converted and the country columns renamed to
-        the labels the generation frames carry.
-    """
-    df = df_price.copy()
-    df['Price'] = df['Price'] * CENTS_PER_KWH_TO_USD_PER_GWH
-    return df.rename(columns={'Economy ISO3': 'ISO3 code', 'Economy Name': 'Country',
-                              'Price': PRICE_COLUMN})
-
-
-def merge_price_onto_generation(df_price, generation_frames):
-    """Each resource's generation frame carrying that country-year's electricity price.
-
-    The join is inner on country and year, so a country-year the price series does not cover
-    contributes no valued row. Both sides carry a Country column; the price table's copy is the
-    one dropped, which is why the join is on the ISO3 code rather than on the name.
-
-    Args:
-        df_price (pd.DataFrame): the priced table from price_in_usd_per_gwh.
-        generation_frames (list): the per-resource frames from generation_by_technology.
-
-    Returns:
-        list: one merged frame per input frame, in the same order.
-    """
-    merge_columns = ['ISO3 code', 'Year']
-    merged_frames = []
-    for df_generation in generation_frames:
-        merged = pd.merge(df_price, df_generation, on=merge_columns, how='inner')
-        merged = merged.drop('Country_y', axis=1)
-        merged = merged.rename(columns={'Country_x': 'Country'})
-        merged_frames.append(merged)
-    return merged_frames
-
-
-def renewable_energy_gep(nature_contribution, price_usd_per_gwh, generation_gwh):
-    """Renewable provision value: generation, priced, times nature's contribution share.
-
-    Args:
-        nature_contribution: the resource-rent share attributable to nature.
-        price_usd_per_gwh: electricity price in USD per gigawatt-hour.
-        generation_gwh: electricity generated, gigawatt-hours.
-
-    Returns:
-        The valued generation, USD.
-    """
-    return nature_contribution * price_usd_per_gwh * generation_gwh
-
-
-def regional_attribution_fill(df_attribution, country_regions):
-    """A rent share for the countries the attribution table does not carry, from their region.
-
-    The fill is the unweighted mean of the sub-region's available shares that year, falling back
-    to the region and then the world. A country with a MEASURED non-positive share is not
-    touched: negative rent is an answer, not a gap.
-
-    Args:
-        df_attribution (pd.DataFrame): Country, Year, nat_contrib.
-        country_regions (pd.DataFrame): Country, Sub-region and Region, one row per country.
-
-    Returns:
-        pd.DataFrame: Country, Year, nat_contrib_filled -- a share for every country-region pair
-        and year the attribution table's years cover.
-    """
-    att = df_attribution.merge(country_regions.drop_duplicates('Country'), on='Country', how='left')
-    by_sub = att.groupby(['Sub-region', 'Year'])['nat_contrib'].mean().rename('sub_mean')
-    by_region = att.groupby(['Region', 'Year'])['nat_contrib'].mean().rename('region_mean')
-    by_world = att.groupby('Year')['nat_contrib'].mean().rename('world_mean')
-    frame = country_regions.drop_duplicates('Country').merge(
-        pd.DataFrame({'Year': sorted(df_attribution['Year'].unique())}), how='cross')
-    frame = (frame.merge(by_sub, on=['Sub-region', 'Year'], how='left')
-                  .merge(by_region, on=['Region', 'Year'], how='left')
-                  .merge(by_world, on='Year', how='left'))
-    frame['nat_contrib_filled'] = (frame['sub_mean']
-                                   .fillna(frame['region_mean'])
-                                   .fillna(frame['world_mean']))
-    return frame[['Country', 'Year', 'nat_contrib_filled']]
-
-
-def valued_generation(priced_frames, df_attribution, country_regions=None):
-    """The priced resource frames stacked and valued at each country-year's rent share.
-
-    The join onto the resource-rent table is on the country NAME, which the two sources spell
-    alike, plus the year. With `country_regions`, a country the attribution table does not carry
-    takes its region's mean share instead of silently dropping out -- the 71 solar and 50 wind
-    generators with no rent row are real generators, and a join is not a valuation decision.
-
-    Args:
-        priced_frames (list): the merged frames from merge_price_onto_generation.
-        df_attribution (pd.DataFrame): Country, Year and nat_contrib, the share of the resource
-            rent attributable to nature.
-        country_regions (pd.DataFrame): Country, Sub-region, Region -- enables the regional fill.
-            None preserves the inner-join behaviour.
-
-    Returns:
-        pd.DataFrame: every valued row, with renewable_energy_provision_gep added and, when the
-        fill is active, `attribution_source` saying which share each row used.
-    """
-    combined = pd.concat(priced_frames, ignore_index=True)
-    if country_regions is None:
-        df = combined.merge(df_attribution, on=['Country', 'Year'], how='inner')
-    else:
-        df = combined.merge(df_attribution, on=['Country', 'Year'], how='left')
-        fill = regional_attribution_fill(df_attribution, country_regions)
-        df = df.merge(fill, on=['Country', 'Year'], how='left')
-        df['attribution_source'] = np.where(df['nat_contrib'].notna(), 'country', 'regional mean')
-        df['nat_contrib'] = df['nat_contrib'].fillna(df['nat_contrib_filled'])
-        df = df.drop(columns=['nat_contrib_filled'])
-        df = df[df['nat_contrib'].notna()]
-    df['renewable_energy_provision_gep'] = renewable_energy_gep(
-        df['nat_contrib'], df[PRICE_COLUMN], df[GENERATION_COLUMN])
-    return df
-
-
-def base_year_valued_rows(df_valued, base_year):
-    """The base year's valued rows, keyed by the r250 country label.
-
-    Rows valued at zero or below are dropped. A non-positive value comes out of the resource-rent
-    attribution rather than out of generation, so it is not a country that generated nothing.
-
-    Args:
-        df_valued (pd.DataFrame): the frame from valued_generation.
         base_year (int): the year the account values.
 
     Returns:
-        pd.DataFrame: VALUED_COLUMNS, with ISO3 code renamed to iso3_r250_label.
+        pd.DataFrame: ISO3 code, Group Technology, Technology and generation in GWh.
     """
-    df = df_valued[VALUED_COLUMNS]
-    df = df.loc[df['Year'] == base_year]
-    df = df.loc[df['renewable_energy_provision_gep'] > 0]
-    return df.rename(columns={'ISO3 code': 'iso3_r250_label'})
+    keep = (df_generation['Group Technology'].isin(list(SUBSERVICE_TECHNOLOGIES.values()))
+            & (df_generation['Year'] == base_year))
+    return (df_generation[keep]
+            .groupby(['ISO3 code', 'Group Technology', 'Technology'], as_index=False)
+            [GENERATION_COLUMN].sum())
 
 
-def split_by_resource(df):
-    """The valued rows as one frame per resource, keyed by the IRENA Group Technology label.
+def price_in_usd_per_gwh(df_price, base_year):
+    """The base year's World Bank electricity price, in USD per GWh.
 
-    The columns are renamed to the subservice tables' own vocabulary on the way out, so the
-    per-resource CSVs read as standalone outputs rather than as slices of the parent table.
+    Args:
+        df_price (pd.DataFrame): Economy ISO3, Year and Price in US cents per kWh.
+        base_year (int): the year the account values.
+
+    Returns:
+        pd.DataFrame: ISO3 code and P_electricity_USD_per_GWh, one row per priced country.
     """
-    df_filtered = df.rename(columns={
-        'Country': 'Country_Name',
-        'Group Technology': 'Resource',
-        PRICE_COLUMN: 'P_electricity_USD_per_GWh',
-        GENERATION_COLUMN: 'energy_prod_GWh',
-    })
-    return {resource: df_resource.copy()
-            for resource, df_resource in df_filtered.groupby('Resource')}
+    df = df_price[df_price['Year'] == base_year]
+    return pd.DataFrame({
+        'ISO3 code': df['Economy ISO3'],
+        'P_electricity_USD_per_GWh': df['Price'] * CENTS_PER_KWH_TO_USD_PER_GWH,
+    }).reset_index(drop=True)
+
+
+def lcoe_by_country(df_generation, df_lcoe):
+    """A levelized cost for every IRENA country and sub-technology, with where it came from.
+
+    Each country takes the first that exists: its own row, a regional row, the median of the
+    listed countries in its cost region and then in its wider regions, the global row, the median
+    of every row. The median keeps one high-cost country from setting its whole region's cost.
+
+    Args:
+        df_generation (pd.DataFrame): the IRENA table, for its countries and their UN regions.
+        df_lcoe (pd.DataFrame): country, Technology and LCOE in 2019 USD per kWh.
+
+    Returns:
+        pd.DataFrame: ISO3 code, Technology, LCOE_USD_per_GWh and lcoe_source.
+
+    Raises:
+        ValueError: If the LCOE table names a country or region this method does not know.
+    """
+    unknown = (set(df_lcoe['country']) - set(LCOE_COUNTRY_ISO3) - LCOE_REGION_LABELS
+               - {LCOE_GLOBAL_LABEL})
+    if unknown:
+        raise ValueError(f'Unrecognised labels in the LCOE table: {sorted(unknown)}. Add them to '
+                         'LCOE_COUNTRY_ISO3 or LCOE_REGION_LABELS.')
+
+    countries = df_generation.drop_duplicates('ISO3 code')
+    regions_of, membership = {}, {}
+    for iso3, region, subregion in zip(countries['ISO3 code'], countries['Region'],
+                                       countries['Sub-region']):
+        own_region = cost_region(iso3, region, subregion)
+        regions_of[iso3] = list(dict.fromkeys([own_region] + FALLBACK_REGIONS[own_region]
+                                              + [region]))
+        # A listed country counts towards its cost region's and its UN region's median.
+        membership[iso3] = {own_region, region}
+
+    costs = df_lcoe.assign(
+        iso3=df_lcoe['country'].map(LCOE_COUNTRY_ISO3),
+        cost=df_lcoe[LCOE_COLUMN] * USD_PER_KWH_TO_USD_PER_GWH)
+
+    rows = []
+    for technology, listed in costs.groupby('Technology'):
+        by_country = listed.dropna(subset=['iso3']).set_index('iso3')['cost'].to_dict()
+        by_label = listed[listed['iso3'].isna()].set_index('country')['cost'].to_dict()
+        median_of = {}
+        for label in LCOE_REGION_LABELS:
+            members = [cost for iso3, cost in by_country.items()
+                       if label in membership.get(iso3, ())]
+            if members:
+                median_of[label] = (pd.Series(members).median(),
+                                    f'median of {len(members)} listed in {label}')
+        for iso3, regions in regions_of.items():
+            candidates = ([(by_country[iso3], 'own country')] if iso3 in by_country else [])
+            candidates += [(by_label[r], f'{r} regional row') for r in regions if r in by_label]
+            candidates += [median_of[r] for r in regions if r in median_of]
+            if LCOE_GLOBAL_LABEL in by_label:
+                candidates.append((by_label[LCOE_GLOBAL_LABEL], 'global row'))
+            candidates.append((listed['cost'].median(), 'median of all rows'))
+            rows.append((iso3, technology) + candidates[0])
+    return pd.DataFrame(rows, columns=['ISO3 code', 'Technology', 'LCOE_USD_per_GWh',
+                                       'lcoe_source'])
+
+
+def renewable_energy_gep(generation_gwh, price_usd_per_gwh, lcoe_usd_per_gwh):
+    """Renewable provision value: generation times the margin of price over levelized cost.
+
+    The margin is floored at zero, so a country whose cost is above its price is worth 0. A
+    missing price or cost stays missing.
+
+    Args:
+        generation_gwh (pd.Series): electricity generated, gigawatt-hours.
+        price_usd_per_gwh (pd.Series): electricity price, USD per gigawatt-hour.
+        lcoe_usd_per_gwh (pd.Series): levelized cost of electricity, USD per gigawatt-hour.
+
+    Returns:
+        pd.Series: the value, USD.
+    """
+    return generation_gwh * (price_usd_per_gwh - lcoe_usd_per_gwh).clip(lower=0)
+
+
+def valued_generation(df_generation, df_price, df_lcoe, base_year):
+    """Every producer's base-year generation, its price, its levelized cost and its value.
+
+    A resource's cost is the generation-weighted mean over its sub-technologies. A producer
+    without a price keeps its generation and cost and has no value. A row reporting zero
+    generation has no weighted cost, so it has no value either.
+
+    Args:
+        df_generation (pd.DataFrame): the IRENA table.
+        df_price (pd.DataFrame): the World Bank price table.
+        df_lcoe (pd.DataFrame): the LCOE table.
+        base_year (int): the year the account values.
+
+    Returns:
+        pd.DataFrame: one row per country and resource, keyed by iso3_r250_label. nat_contrib is
+        the margin as a share of price, floored at zero, and nat_contrib_unfloored is the same
+        share before the floor.
+    """
+    sub = generation_by_subtechnology(df_generation, base_year).merge(
+        lcoe_by_country(df_generation, df_lcoe), on=['ISO3 code', 'Technology'], how='left',
+        validate='one_to_one')
+    uncosted = sub.loc[sub['LCOE_USD_per_GWh'].isna() & (sub[GENERATION_COLUMN] > 0), 'Technology']
+    if len(uncosted):
+        raise ValueError(f'No levelized cost for {sorted(uncosted.unique())}, which generated in '
+                         f'{len(uncosted)} countries.')
+    sub['cost_usd'] = sub[GENERATION_COLUMN] * sub['LCOE_USD_per_GWh']
+
+    keys = ['ISO3 code', 'Group Technology']
+    df = sub.groupby(keys, as_index=False).agg(
+        energy_prod_GWh=(GENERATION_COLUMN, 'sum'), cost_usd=('cost_usd', 'sum'))
+    df['LCOE_USD_per_GWh'] = (df['cost_usd'] / df['energy_prod_GWh']).where(df['energy_prod_GWh'] > 0)
+    # The source reported is the one behind the sub-technology that generated the most.
+    largest = sub.sort_values(GENERATION_COLUMN, ascending=False).drop_duplicates(keys)
+    df = df.merge(largest[keys + ['lcoe_source']], on=keys)
+    df = df.merge(price_in_usd_per_gwh(df_price, base_year), on='ISO3 code', how='left',
+                  validate='many_to_one')
+
+    price, lcoe = df['P_electricity_USD_per_GWh'], df['LCOE_USD_per_GWh']
+    df['nat_contrib_unfloored'] = (price - lcoe) / price
+    df['nat_contrib'] = df['nat_contrib_unfloored'].clip(lower=0)
+    df['renewable_energy_provision_gep'] = renewable_energy_gep(df['energy_prod_GWh'], price, lcoe)
+    return df.drop(columns='cost_usd').rename(columns={'ISO3 code': 'iso3_r250_label',
+                                                       'Group Technology': 'Resource'})
+
+
+def value_by_country(df_valued):
+    """The three resources summed to one row per country.
+
+    A country with no valued resource stays missing. A bare sum would publish it as zero.
+    """
+    return (df_valued.groupby('iso3_r250_label', as_index=False)
+            ['renewable_energy_provision_gep'].sum(min_count=1))

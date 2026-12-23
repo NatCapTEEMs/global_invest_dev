@@ -1,0 +1,48 @@
+country,Group Technology,Technology,LCOE_usd_2019_per_kwh
+Denmark,Wind energy,Onshore wind energy,0.06
+Brazil,Wind energy,Onshore wind energy,0.048
+Canada,Wind energy,Onshore wind energy,0.073
+China,Wind energy,Onshore wind energy,0.047
+France,Wind energy,Onshore wind energy,0.065
+Germany,Wind energy,Onshore wind energy,0.068
+India,Wind energy,Onshore wind energy,0.049
+Italy,Wind energy,Onshore wind energy,0.062
+Japan,Wind energy,Onshore wind energy,0.113
+Mexico,Wind energy,Onshore wind energy,0.064
+Spain,Wind energy,Onshore wind energy,0.051
+Sweden,Wind energy,Onshore wind energy,0.046
+Turkey,Wind energy,Onshore wind energy,0.063
+United Kingdom,Wind energy,Onshore wind energy,0.071
+United States,Wind energy,Onshore wind energy,0.046
+Australia,Solar energy,Solar photovoltaic,0.075
+Brazil,Solar energy,Solar photovoltaic,0.111
+China,Solar energy,Solar photovoltaic,0.067
+France,Solar energy,Solar photovoltaic,0.149
+Germany,Solar energy,Solar photovoltaic,0.138
+India,Solar energy,Solar photovoltaic,0.063
+Italy,Solar energy,Solar photovoltaic,0.109
+Japan,Solar energy,Solar photovoltaic,0.163
+Malaysia,Solar energy,Solar photovoltaic,0.095
+Republic of Korea,Solar energy,Solar photovoltaic,0.125
+South Africa,Solar energy,Solar photovoltaic,0.102
+Spain,Solar energy,Solar photovoltaic,0.104
+Switzerland,Solar energy,Solar photovoltaic,0.188
+Thailand,Solar energy,Solar photovoltaic,0.106
+United Kingdom,Solar energy,Solar photovoltaic,0.265
+United States,Solar energy,Solar photovoltaic,0.068
+Viet Nam,Solar energy,Solar photovoltaic,0.082
+Turkey,Solar energy,Solar photovoltaic,0.078
+Netherlands,Solar energy,Solar photovoltaic,0.128
+Asia,Wind energy,Offshore wind energy,0.117
+China,Wind energy,Offshore wind energy,0.112
+Japan,Wind energy,Offshore wind energy,0.198
+Europe,Wind energy,Offshore wind energy,0.117
+Belgium,Wind energy,Offshore wind energy,0.119
+Denmark,Wind energy,Offshore wind energy,0.087
+Germany,Wind energy,Offshore wind energy,0.12
+United Kingdom,Wind energy,Offshore wind energy,0.121
+global,Geothermal energy,Geothermal energy,0.0719
+global,Solar energy,Solar thermal energy,0.204
+global,Solar energy,Solar photovoltaic,0.058
+global,Wind energy,Onshore wind energy,0.041
+global,Wind energy,Offshore wind energy,0.079
