@@ -186,13 +186,50 @@ but without a coefficient that it needs are written to `agriculture_missing_coef
 
 ## Municipal water
 
-The published municipal value is the authors' final table: their `Results/dr02` output at
-commit `f94e33a4` of `lifengren95/gep_domestic_water_supply`. They confirmed it as final. It
-matches column N of the group's 2026_10_01 values sheet within the sheet's reported precision:
-each country agrees within 4.4e-9 relative, and the totals are $9,231,821,271.88 in the table
-against $9,231,821,270.68 in the sheet. The library imports it rather than recomputing it, and
-it has not rerun the authors' city optimisation. `municipal_gep_by_country` checks the labels, refuses an unknown or repeated
-label and a negative value, and leaves a country without a value missing.
+The adopted municipal value is $9,254,463,924.19 in 2019 USD per year across 160 countries
+(11,638 valued cities out of 12,088 eligible-demand cities in the 12,140-city GHSL inventory,
+with 52 cities missing positive required demand). It comes from re-running the authors'
+city-level least-cost replacement model (`lifengren95/gep_domestic_water_supply` at commit
+`f4cbc5763c6b09566e02e1e406c980fc1dacb7cd` for demand, shortlist, cost options, and country
+aggregation, paired with the authors' 21 December `Analysis/7` and `Analysis/8` optimisation
+scripts, `dr02` 2% discount rate) after converting assumed-2018 non-energy groundwater drilling
+and installation costs to 2019 USD with annual US CPI-U (`255.657 / 251.107`). An original-cost
+control run of the same pipeline reproduces the authors' historical `f94e33a4` `Results/dr02`
+reference total ($9,231,821,271.877 vs $9,231,821,271.88, matching to the cent). The currency
+correction raises the global total by $22,642,652.31 (+0.245%) with unchanged city and country
+coverage.
+
+The Python library implements the city groundwater cost-preparation step
+(`municipal_groundwater_costs`) and validated country-table import (`municipal_gep_by_country`),
+which checks country labels, refuses unknown, repeated, or negative values, and keeps unvalued
+countries missing. The library does not implement a reusable Python city optimiser: the
+city-level HiGHS optimisation (with a bounded solver-tolerance guard for sub-1e-6 bound
+rounding) is executed externally in R.
+
+### Preparing the non-energy currency correction
+
+The original groundwater drilling and installation costs are treated as 2018 USD by
+explicit assumption, not as a documented source price year. Their dependent maintenance and
+annualised capital are converted to 2019 USD using annual US CPI-U, `255.657 / 251.107 =
+1.0181197657`. The supplied city table already contains their sum at the 2% discount rate.
+Multiplying this sum by the factor preserves that discount rate. Electricity costs are already
+in 2019 USD and remain unchanged, as do physical capacity and missing observations.
+
+The optional `municipal_groundwater_costs` task prepares this corrected city input.
+Configure `water_supply_municipal_city_costs_input_path` with the original city CSV,
+`water_supply_municipal_cpi_input_path` with the annual `year,cpi_u` CSV,
+`water_supply_municipal_nonenergy_base_year` as 2018, and
+`water_supply_municipal_groundwater_scenario` as `0.3PD_0.25DL_0.2RR` before
+registering the service tasks. The account year is 2019. Without the explicit city
+input path, the existing task tree is unchanged.
+
+The task publishes `water_supply_municipal_city_costs_path`, retaining the city ID,
+selected 2% unit-cost and capacity columns expected by both city optimisation steps.
+It also records source and converted non-energy costs and the assumed currency year.
+Inputs already marked as converted are rejected. Reuse depends on the input files,
+currency years, scenario and code. Both baseline and replacement optimisations must consume
+the corrected city costs before country aggregation, and the input factor must never be
+applied directly to final country GEP values.
 
 ### Quantity and price
 
@@ -262,8 +299,8 @@ From `es_parameters.csv`, scoped to the `water_supply` service:
   `water_supply_agriculture_correspondence_path`, the author's pinned processed tables under
   `agriculture/shunkei_e229f881/` in base_data, with a `water_supply_agriculture_source` row
   and a provenance README beside the files.
-- `water_supply_municipal_results_path`, the authors' final municipal table under
-  `municipal/lifeng_f94e33a4_dr02/` in base_data, with a `water_supply_municipal_results_source`
+- `water_supply_municipal_results_path`, the validated corrected municipal table under
+  `municipal/currency_corrected_2018_to_2019_dr02/` in base_data, with a `water_supply_municipal_results_source`
   row and a provenance README beside the file.
 - `water_supply_crop_account_by_crop_path` and `water_supply_crop_account_by_country_path`, the
   published crop account's two tables in USD, blank by default: the task falls back to the
@@ -348,9 +385,11 @@ including USA, RUS and TUR. The anchor commits that behaviour and the port repro
 `water_supply_gep` stays the hydropower component alone. How, and whether, the water-use and
 agriculture components combine with it is the account's subgroup question, flagged on the deck.
 
-The municipal table is carried, not reproduced: the library has not rerun the authors' city
-optimisation. Their write-up still has open review comments, including a λ section and why 2025
-population serves the 2019 base year.
+The municipal table was independently reproduced and currency-corrected with the authors'
+external R city optimisation, then checked through the library importer. The Python task
+consumes that validated table; it does not contain the city optimiser. The authors' write-up
+still has open review comments, including a λ section and why 2025 population serves the
+2019 base year.
 
 The agriculture correspondence is read as an input of the author's pipeline (Code/1-4). No
 generating script for it was found in the inspected revision. It covers 28 crops, and the three
