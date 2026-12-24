@@ -120,9 +120,19 @@ for k, v in p.results[service_label].items():
         plt.savefig(os.path.join(utilities.report_dir(), 'gep_by_country_base_year_map.png'), bbox_inches='tight', dpi=300)
         plt.close()
 
+# The two intermediate attributions: never added to the headline above.
+p.gep_ag_recharge_table = p.gep_ag_recharge_by_country_base_year[
+    ['iso3_r250_name', 'gep_ag_recharge_usd', 'missing_reason']]
+p.gep_municipal_recharge_table = p.gep_municipal_recharge_by_country_base_year[
+    ['iso3_r250_name', 'gep_municipal_recharge_usd', 'cities', 'cities_with_value', 'missing_reason']]
+total_ag_recharge_value = p.gep_ag_recharge_table['gep_ag_recharge_usd'].sum()
+total_municipal_recharge_value = p.gep_municipal_recharge_table['gep_municipal_recharge_usd'].sum()
+
 ```
 
 Groundwater recharge is valued as the pumping energy it saves: recharge keeps the water table higher, and every cubic metre withdrawn is lifted a shorter distance at the country's electricity tariff. The total is $`{python} f"{total_groundwater_recharge_value:,.2f}"` in the base year, in 2019 US dollars. The tables below aggregate by income group, region, continent and subregion, and end with the per-country table the account reads.
+
+Two intermediate attributions follow the headline tables. Recharge supports $`{python} f"{total_ag_recharge_value:,.2f}"` of agricultural water provision and $`{python} f"{total_municipal_recharge_value:,.2f}"` of municipal water provision, in 2019 US dollars. Both divide water-provision values that their own services already value, so neither is added to the headline.
 
 ## GEP by Country in Base Year, mapped
 
@@ -150,4 +160,14 @@ display(p.gep_by_subregion_base_year_table)
 ## GEP by Country in Base Year
 ```{python}
 display(p.gep_by_country_base_year_table)
+```
+
+## Intermediate: Agricultural Water Provision Attributed to Recharge (not added to the headline)
+```{python}
+display(p.gep_ag_recharge_table)
+```
+
+## Intermediate: Municipal Water Provision Attributed to Recharge (not added to the headline)
+```{python}
+display(p.gep_municipal_recharge_table)
 ```
