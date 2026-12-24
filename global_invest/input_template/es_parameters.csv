@@ -601,19 +601,34 @@ pest_control,pest_control_reference_path,global_invest/pest_control/value_org_fb
 pest_control,pest_control_reference_source,"the owner's published simulations with the owner's current summary: biocontrol_gep.R and 10_biocontrol_effects.R of value_org at fb40d8c applied to MC_all.fst of Zenodo record 17993071 (2025-12-19), 1,000 draws, MD5 48ce4cba3c2c2ce06083f01bd003277e. Those draws are older than fb40d8c: their yield ratios differ and they draw yield and price ratios per row, so compare means and not intervals. The table from a run of fb40d8c is not yet held"
 pest_control,pest_control_reference_superseded_path,global_invest/pest_control/pest_control_gep.csv
 pest_control,pest_control_reference_superseded_source,"the owner's committed file of 2025-10-20, the all-services sheet's old cell, cereals included. Kept for the record and not read by the run"
-groundwater_recharge,groundwater_recharge_l_values_input_path,global_invest/groundwater_recharge/l_val_dt_ctry.csv
-groundwater_recharge,groundwater_recharge_l_values_source,"country mean local recharge from the owner's InVEST Seasonal Water Yield runs (drive folder GEP_GWR final outputs, 2025-10 vintage; converted from l_val_dt_ctry.rds); the model itself runs elsewhere and is taken as given"
+groundwater_recharge,groundwater_recharge_l_values_input_path,global_invest/groundwater_recharge/verified_2019_20261224/l_val_dt_ctry.csv
+groundwater_recharge,groundwater_recharge_l_values_source,"country mean local recharge depth for 202 countries, converted from the authors' updated l_val_dt_ctry.rds (their shared Final outputs), built by Code/4_Country_L_values.qmd of Shunkei3/GEP_GWR at 80ba582 from the seasonal water yield recharge raster; the model itself runs elsewhere and is taken as given"
 groundwater_recharge,groundwater_recharge_withdrawal_input_path,global_invest/groundwater_recharge/AQUASTAT Dissemination System.csv
-groundwater_recharge,groundwater_recharge_withdrawal_source,"FAO AQUASTAT Fresh groundwater withdrawal, 10^9 m3/year, the owner's own staged extract"
-groundwater_recharge,groundwater_recharge_withdrawal_year,2020
-groundwater_recharge,groundwater_recharge_electricity_price_input_path,global_invest/groundwater_recharge/global-electricity-per-kwh-pricing-2021.xlsx
-groundwater_recharge,groundwater_recharge_electricity_price_source,"average electricity price per kWh in USD, 2021 global pricing table, the owner's own staged copy"
+groundwater_recharge,groundwater_recharge_withdrawal_source,"FAO AQUASTAT Fresh groundwater withdrawal, 10^9 m3/year, the owner's own staged extract, read at groundwater_recharge_withdrawal_year (2019, the authors' stated year)"
+groundwater_recharge,groundwater_recharge_withdrawal_year,2019
+groundwater_recharge,groundwater_recharge_electricity_price_input_path,global_invest/groundwater_recharge/verified_2019_20261224/WB_electricity_price_data.xlsx
+groundwater_recharge,groundwater_recharge_electricity_price_source,"World Bank Doing Business electricity price IC.ELC.PRI.KH.DB1619, sheet WB_price_data, 2019 nominal US cents per kWh divided by 100; the price year is the base year, so no CPI deflation applies"
 groundwater_recharge,groundwater_recharge_pump_efficiency,0.5
 groundwater_recharge,groundwater_recharge_us_cpi_input_path,socioeconomic/fred_cpiaucsl/CPIAUCSL.csv
 groundwater_recharge,groundwater_recharge_us_cpi_source,"FRED CPIAUCSL monthly, annual means; the account's ONE temporal dollar series (also the EPA VSL update's)"
-groundwater_recharge,groundwater_recharge_electricity_price_year,2021
-groundwater_recharge,groundwater_recharge_reference_path,global_invest/groundwater_recharge/ground_water_gep.csv
-groundwater_recharge,groundwater_recharge_reference_source,"the owner's committed final (ground_water_gep.csv, 2025-10), the replication anchor"
+groundwater_recharge,groundwater_recharge_electricity_price_year,2019
+groundwater_recharge,groundwater_recharge_reference_path,global_invest/groundwater_recharge/verified_2019_20261224/ground_water_gep.csv
+groundwater_recharge,groundwater_recharge_reference_source,"the authors' final ground_water_gep.csv (2019, $11,810,881.61 over 118 countries), the replication anchor"
+groundwater_recharge,groundwater_recharge_expected_recharge_sha256,76f4c240c8b7644e1662abcb1ab061c027b382c8206efec62dab5755cd9e72eb
+groundwater_recharge,groundwater_recharge_ag_gep_input_path,global_invest/groundwater_recharge/verified_2019_20261224/gep_agwater_crop_country_source_commercial_base_2019usd.csv
+groundwater_recharge,groundwater_recharge_ag_gep_source,"commercial irrigated blue-water crop GEP by crop and country in 2019 USD (1,798 rows), the base the agricultural attribution multiplies; intermediate, not added to the headline"
+groundwater_recharge,groundwater_recharge_crop_shares_input_path,global_invest/groundwater_recharge/verified_2019_20261224/crop_country_recharge_shares.csv
+groundwater_recharge,groundwater_recharge_crop_shares_source,"share of each crop-country's irrigation groundwater supported by local recharge, derived by the authors' Code/SectoralAllocation steps 1-4 (Shunkei3/GEP_GWR at 80ba582), run once on the full-resolution inputs with a conservative overlap transfer in place of their summing resample"
+groundwater_recharge,groundwater_recharge_city_locations_input_path,global_invest/groundwater_recharge/verified_2019_20261224/ghsl_urban_centres_2025.csv
+groundwater_recharge,groundwater_recharge_city_locations_source,"GHSL urban centres 2025 (12,140 centres), the city list of the municipal attribution"
+groundwater_recharge,groundwater_recharge_city_supply_input_path,global_invest/groundwater_recharge/verified_2019_20261224/x_city_municipal_water_supply_corrected_2019.csv
+groundwater_recharge,groundwater_recharge_city_supply_source,"city municipal water supply by source, corrected 2019 dollar basis, from the saved full-city supply result; no optimiser rerun"
+groundwater_recharge,groundwater_recharge_city_gep_input_path,global_invest/groundwater_recharge/verified_2019_20261224/y_city_replacement_cost_corrected_2019.csv
+groundwater_recharge,groundwater_recharge_city_gep_source,"city replacement cost in 2019 USD, corrected 2019 dollar basis, from the saved full-city result; no optimiser rerun"
+groundwater_recharge,groundwater_recharge_city_country_lookup_input_path,global_invest/groundwater_recharge/verified_2019_20261224/city_country_lookup.csv
+groundwater_recharge,groundwater_recharge_city_country_lookup_source,"city to r250 country lookup for all 12,140 centres, Kosovo included (XKX)"
+groundwater_recharge,groundwater_recharge_city_recharge_input_path,global_invest/groundwater_recharge/verified_2019_20261224/municipal_recharge_city_10km.csv
+groundwater_recharge,groundwater_recharge_city_recharge_source,"recharge volume within a 10 km buffer of each city, derived by the authors' Code/SectoralAllocation step 5 (Shunkei3/GEP_GWR at 80ba582) on the same allocation run"
 fuelwood_provision,fuelwood_provision_results_path,global_invest/fuelwood/author_drive/fuelwood_provision_gep.xlsx
 fuelwood_provision,fuelwood_provision_results_source,"the CAS team's per-country fuelwood results (drive Fuelwood folder, exported 2026-10-08), values in thousands of 2019 USD per the sheet's own title; method in the staged CAS appendix (cas_submission_2026_09/fuelwood/)"
 marine_carbon,marine_carbon_pools,"[{""pool"": ""DIC"", ""stock_pg_c"": 38000.0, ""rental_price_usd_per_tc_per_year"": 13.19}, {""pool"": ""DOC_and_biota"", ""stock_pg_c"": 703.0, ""rental_price_usd_per_tc_per_year"": 13.19}, {""pool"": ""sediment_carbon"", ""stock_pg_c"": 2303.0, ""rental_price_usd_per_tc_per_year"": 13.19}, {""pool"": ""methane_hydrates"", ""stock_pg_c"": 1780.0, ""rental_price_usd_per_tc_per_year"": 49.25}]"
