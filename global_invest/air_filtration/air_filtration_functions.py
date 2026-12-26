@@ -140,36 +140,44 @@ def age_at_population_percentile(age_structure_df, percentile, key):
     return below.groupby(key, as_index=False)['age'].last().rename(columns={'age': 'elderly_age'})
 
 
-def vsl_with_age_statistic(panel_df, elderly_age_df):
+def vsl_with_age_statistic(panel_df, elderly_age_df, life_table_df):
     """The shared VSL panel with life-years lost measured from the authors' elderly age.
 
     The panel scales the US VSL by GDP per capita and by life-years lost, life expectancy less
     median age: vsl_c = vsl_us x (gdp_c / gdp_us) x (lll_c / lll_us). The authors' updated code
-    measures life-years lost from the elderly age (`age_at_population_percentile`) instead. Only
-    that term changes, in each country and in the US: the US anchor, the GDP ratio and the life
-    expectancies are the panel's. A country the panel values directly keeps a direct value where
-    it has an elderly age. Every other country takes the panel's own fill, the median direct VSL
+    measures life-years lost from the elderly age (`age_at_population_percentile`) instead. They are
+    read here from the life table, as the remaining life expectancy at that age, and not as life
+    expectancy at birth less the age. The difference understates the years left to people who have
+    reached the age, and is negative where life expectancy at birth is below it (the Central African
+    Republic in 2019). Only that term changes, in each country and in the US: the US anchor and the
+    GDP ratio are the panel's. A country the panel values directly keeps a direct value where it has
+    an elderly age and a life table. Every other country takes the panel's own fill, the median direct VSL
     of its World Bank region, else the global median.
 
     Args:
         panel_df (pd.DataFrame): the shared panel (iso3_r250_id, iso3_r250_label, region_wb,
             life_expectancy, median_age, lll, gdp_pc, vsl_usd, vsl_source).
-        elderly_age_df (pd.DataFrame): iso3_r250_id and elderly_age.
+        elderly_age_df (pd.DataFrame): iso3_r250_id and elderly_age, a whole age.
+        life_table_df (pd.DataFrame): the complete life table of the base year, both sexes, one row
+            per country and single age: ISO3_code, AgeGrpStart and ex, the remaining life expectancy.
 
     Returns:
         pd.DataFrame: the panel with `elderly_age` added and `lll`, `vsl_usd` and `vsl_source`
         recomputed. Every other column is the panel's.
 
     Raises:
-        ValueError: if the US has no elderly age or no direct panel value.
+        ValueError: if the US has no elderly age, life table or direct panel value.
     """
     out = panel_df.copy()
     out['elderly_age'] = out['iso3_r250_id'].map(elderly_age_df.set_index('iso3_r250_id')['elderly_age'])
-    out['lll'] = out['life_expectancy'] - out['elderly_age']
-    direct = (panel_df['vsl_source'] == 'direct') & out['lll'].notna()
+    out = out.merge(life_table_df[['ISO3_code', 'AgeGrpStart', 'ex']], how='left', validate='many_to_one',
+                    left_on=['iso3_r250_label', 'elderly_age'], right_on=['ISO3_code', 'AgeGrpStart'])
+    out['lll'] = out['ex']
+    out = out.drop(columns=['ISO3_code', 'AgeGrpStart', 'ex'])
+    direct = (out['vsl_source'] == 'direct') & out['lll'].notna()
     us = out['iso3_r250_label'] == 'USA'
     if not direct[us].all() or us.sum() != 1:
-        raise ValueError('the US needs a direct panel value and an elderly age')
+        raise ValueError('the US needs a direct panel value, an elderly age and a life table')
     anchor = out.loc[us, 'vsl_usd'].iloc[0]
     gdp_us, lll_us = out.loc[us, 'gdp_pc'].iloc[0], out.loc[us, 'lll'].iloc[0]
     out['vsl_usd'] = np.where(direct, anchor * (out['gdp_pc'] / gdp_us) * (out['lll'] / lll_us), np.nan)
