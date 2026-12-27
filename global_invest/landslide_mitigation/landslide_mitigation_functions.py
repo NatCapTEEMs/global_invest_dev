@@ -1,7 +1,7 @@
 """The landslide-mitigation science, as pure functions over arrays and frames.
 
-Implements the landslide-mitigation v0.2.0 method. Nothing in
-this module reads or writes a file or touches a ProjectFlow object -- the task module supplies
+The death calculation implements the landslide-mitigation v0.2.0 method. The account's country
+table is the authors' v0.3.0 one (deaths, buildings and roads), valued here. Nothing in this module reads or writes a file or touches a ProjectFlow object -- the task module supplies
 the arrays and frames and writes the results, which is what makes the arithmetic testable.
 
 The calculation, in the order the task tree runs it:
@@ -22,6 +22,8 @@ The calculation, in the order the task tree runs it:
                   factor for the log-scale severity stage (duan_smearing_factor).
   prediction      hazard_probability x expected_deaths_given_landslide per pixel, tiled
                   (tile_offsets, tile_geotransform).
+  account         the value of avoided deaths, building damage and road damage per country
+                  (value_components, country_values_from_zonal).
   valuation       VSL per country: the staged EPA life-years-lost panel when configured (read in
                   the task module), otherwise the OECD estimates with an income-group fallback
                   (vsl_usd_2019_by_iso3, assign_vsl). Avoided deaths are the full_impacts minus
@@ -37,6 +39,9 @@ import numpy as np
 import pandas as pd
 from osgeo import osr
 
+
+# The avoided losses the account values, in the order they are reported.
+AVOIDED_LOSSES = ('deaths', 'buildings', 'roads')
 
 # Every derived raster in this chain carries the same nodata value.
 NODATA = -9999.0
@@ -743,7 +748,68 @@ def parse_gpd_grid_definition(gpd_text):
 # Country totals and hazard-model scoring
 # ==================================================================== #
 
-def country_values_from_zonal(zonal, value_column):
+def value_components(zonal, vsl_usd, components=AVOIDED_LOSSES):
+    """The value of each avoided loss per zonal row, and their sum.
+
+    Deaths are the only loss priced at a value of a statistical life, and it is applied here, once,
+    to the avoided deaths. Building and road values arrive in dollars (replacement cost and repair
+    cost) and are carried over unchanged. The three are losses of different things, so they add up.
+
+    Args:
+        zonal (pd.DataFrame): one row per zone, carrying iso3_r250_label, avoided_deaths_sum and,
+            for the components asked for, avoided_building_value_usd and avoided_road_value_usd.
+        vsl_usd (pd.Series): the value of a statistical life per country, indexed by
+            iso3_r250_label. None keeps the table's own value of deaths, avoided_value_sum_usd.
+        components (iterable): which of 'deaths', 'buildings' and 'roads' to value.
+
+    Returns:
+        pd.DataFrame: the zonal rows with deaths_value_usd, buildings_value_usd, roads_value_usd
+        and total_value_usd. A component left out is missing, not zero. The total is missing where
+        a component it should hold is missing, so a partial sum never passes as the whole.
+
+    Raises:
+        ValueError: if a component is unknown, or the table has no column for it.
+    """
+    components = list(components)
+    unknown = sorted(set(components) - set(AVOIDED_LOSSES))
+    if unknown or not components:
+        raise ValueError('landslide value components must come from %s, not %s' % (AVOIDED_LOSSES, components))
+    source_columns = {'deaths': 'avoided_deaths_sum' if vsl_usd is not None else 'avoided_value_sum_usd',
+                      'buildings': 'avoided_building_value_usd', 'roads': 'avoided_road_value_usd'}
+    absent = [source_columns[c] for c in components if source_columns[c] not in zonal.columns]
+    if absent:
+        raise ValueError('the zonal table has no %s. A deaths-only table (the v0.2.0 prediction run) '
+                         'needs landslide_value_components set to ["deaths"]' % ', '.join(absent))
+    out = zonal.copy()
+    for component in AVOIDED_LOSSES:
+        value = out[source_columns[component]].astype(float) if component in components else np.nan
+        if component == 'deaths' and component in components and vsl_usd is not None:
+            value = value * out['iso3_r250_label'].map(vsl_usd)
+        out[component + '_value_usd'] = value
+    out['total_value_usd'] = out[[c + '_value_usd' for c in components]].sum(axis=1, skipna=False)
+    return out
+
+
+# Countries/territories with missing landslide input raster coverage confirmed by Matt Braaksma
+# (22 Dec 2026 UZH reply and country_steep_coverage_2019.csv): CXR (82/82 steep cells missing),
+# ATF (1,873/1,873 steep cells missing), MCO (2/2 input cells missing), and NFK (51/51 input
+# cells missing). They must be reported as missing (NaN) and not zero. All other author-confirmed
+# zeros, including TKL under the flat-atoll assumption, remain 0.0.
+MISSING_INPUT_COVERAGE_ISO3 = ('ATF', 'CXR', 'MCO', 'NFK')
+
+
+def mask_missing_input_coverage(df, value_columns=('landslide_mitigation_gep',),
+                                missing_iso3=MISSING_INPUT_COVERAGE_ISO3):
+    """Set value columns to NaN for countries with confirmed missing raster input coverage."""
+    out = df.copy()
+    mask = out['iso3_r250_label'].isin(missing_iso3)
+    for col in value_columns:
+        if col in out.columns:
+            out.loc[mask, col] = np.nan
+    return out
+
+
+def country_values_from_zonal(zonal, value_column, missing_iso3=MISSING_INPUT_COVERAGE_ISO3):
     """One value per country from the per-sub-region zonal table, missing where nothing was valid.
 
     A sub-region whose pixel_count is zero (or absent) has no valid pixel in the avoided-deaths
@@ -752,12 +818,14 @@ def country_values_from_zonal(zonal, value_column):
     MIN_SLOPE_DEG, or an input missing) or the polygon lies outside the raster. Its zonal sum comes
     back as 0, but that is no estimate, not a measured zero, so it is set missing before the
     country sum. A country keeps a value if any of its sub-regions has a valid pixel, and a
-    country with valid pixels and no avoided deaths stays a measured zero.
+    country with valid pixels and no avoided deaths stays a measured zero. Countries in
+    `missing_iso3` (confirmed missing raster inputs: ATF, CXR, MCO, NFK) are also masked to NaN.
 
     Args:
         zonal (pd.DataFrame): one row per sub-region, carrying iso3_r250_label, pixel_count and
             value_column.
         value_column (str): the column to sum per country.
+        missing_iso3 (iterable): ISO3 labels whose missing raster inputs require NaN instead of 0.
 
     Returns:
         pd.DataFrame: iso3_r250_label and landslide_mitigation_gep.
@@ -765,7 +833,11 @@ def country_values_from_zonal(zonal, value_column):
     values = zonal[value_column].where(pd.to_numeric(zonal['pixel_count'], errors='coerce') > 0)
     per_country = (zonal.assign(_value=values).groupby('iso3_r250_label', as_index=False)['_value']
                    .sum(min_count=1))
-    return per_country.rename(columns={'_value': 'landslide_mitigation_gep'})
+    per_country = per_country.rename(columns={'_value': 'landslide_mitigation_gep'})
+    if missing_iso3:
+        per_country = mask_missing_input_coverage(
+            per_country, value_columns=('landslide_mitigation_gep',), missing_iso3=missing_iso3)
+    return per_country
 
 
 def roc_auc(y_true, y_score):

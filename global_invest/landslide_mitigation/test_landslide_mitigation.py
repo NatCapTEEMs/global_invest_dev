@@ -533,8 +533,8 @@ def test_roc_auc_matches_the_reference_implementation_including_ties():
 
 
 
-def test_the_canonical_table_prices_the_staged_deaths_at_the_configured_panel():
-    """The canonical landslide table against its own inputs: every country is the sum of its
+def test_the_earlier_deaths_only_table_prices_the_staged_deaths_at_the_configured_panel():
+    """The earlier deaths-only landslide table, kept as it was, against its own inputs: every country is the sum of its
     sub-regions' staged avoided deaths over the sub-regions with a valid pixel, times the VSL of
     the panel the canonical project's own es_parameters names, which must also be the template's.
     250 unique keys, missing exactly where no sub-region has a valid pixel, zero exactly where those
@@ -622,3 +622,102 @@ def test_a_country_with_no_valid_pixel_is_missing_not_zero():
     assert out.loc['BBB', 'landslide_mitigation_gep'] == 5.0
     assert out.loc['CCC', 'landslide_mitigation_gep'] == 0.0
     assert np.isnan(out.loc['DDD', 'landslide_mitigation_gep'])
+
+
+def components_table():
+    return pd.DataFrame({
+        'iso3_r250_label': ['BBB', 'AAA'],           # not the order of the price table below
+        'pixel_count': [10, 10],
+        'avoided_deaths_sum': [2.0, 3.0],
+        'avoided_value_sum_usd': [999.0, 999.0],     # the table's own value of deaths, at another price
+        'avoided_building_value_usd': [50.0, 0.0],
+        'avoided_road_value_usd': [7.0, 5.0],
+    })
+
+
+def test_the_value_of_life_prices_deaths_once_and_never_buildings_or_roads():
+    vsl = pd.Series({'AAA': 100.0, 'BBB': 10.0})
+    out = chain.value_components(components_table(), vsl).set_index('iso3_r250_label')
+    assert out['deaths_value_usd'].to_dict() == {'BBB': 20.0, 'AAA': 300.0}
+    assert out['total_value_usd'].to_dict() == {'BBB': 77.0, 'AAA': 305.0}
+    doubled = chain.value_components(components_table(), 2 * vsl).set_index('iso3_r250_label')
+    assert (doubled['total_value_usd'] - out['total_value_usd'] == out['deaths_value_usd']).all()
+    # without a price per country the table's own value of deaths is kept
+    assert chain.value_components(components_table(), None)['deaths_value_usd'].tolist() == [999.0, 999.0]
+
+
+def test_a_missing_component_is_never_reported_as_zero_or_as_a_whole_total():
+    import pytest
+    vsl = pd.Series({'AAA': 100.0})                  # BBB has no price
+    out = chain.value_components(components_table(), vsl).set_index('iso3_r250_label')
+    assert np.isnan(out.loc['BBB', 'total_value_usd']) and out.loc['AAA', 'total_value_usd'] == 305.0
+    deaths_only = components_table().drop(columns=['avoided_building_value_usd', 'avoided_road_value_usd'])
+    with pytest.raises(ValueError, match='avoided_building_value_usd'):
+        chain.value_components(deaths_only, vsl)
+    out = chain.value_components(deaths_only, vsl, ['deaths'])
+    assert out['buildings_value_usd'].isna().all() and out['total_value_usd'].iloc[1] == 300.0
+    with pytest.raises(ValueError):
+        chain.value_components(components_table(), vsl, ['bridges'])
+
+
+def test_the_account_values_deaths_at_the_authors_age_rule_by_default():
+    template = os.path.join(os.path.dirname(chain.__file__), '..', 'input_template', 'es_parameters.csv')
+    rows = pd.read_csv(template, encoding='utf-8-sig').set_index('parameter')['value']
+    assert rows['landslide_vsl_age_basis'] == 'median'
+
+
+def test_the_authors_table_gives_their_submitted_total_at_their_age_rule():
+    """The staged v0.3.0 table at the panel's median-age VSL, the authors' rule: their own country
+    totals, $7.14bn, in every country. Skips where the table is not on this machine."""
+    import pytest
+    home = os.path.join(os.path.expanduser('~'), 'Files')
+    base = os.path.join(home, 'base_data', 'global_invest', 'landslide_mitigation')
+    staged = os.path.join('author_v0.3.0', 'zonal_statistics_2019.csv')
+    places = [os.path.join(base, staged), os.path.join(
+        home, 'global_invest', 'projects', 'gep_landslide_mitigation', 'versions', 'three_components_20261218',
+        'input', 'global_invest', 'landslide_mitigation', staged)]
+    table_path = next((x for x in places if os.path.exists(x)), None)
+    panel_path = os.path.join(base, 'vsl_2026_11', 'vsl_by_country_2019.csv')
+    if table_path is None or not os.path.exists(panel_path):
+        pytest.skip('the authors\' v0.3.0 country table or the VSL panel is not on this machine')
+    zonal = pd.read_csv(table_path)
+    assert len(zonal) == 250 and zonal['iso3_r250_label'].is_unique
+    vsl = pd.read_csv(panel_path).set_index('iso3_r250_label')['vsl_usd']
+    out = chain.value_components(zonal, vsl)
+    # the table is stored to eight significant figures
+    np.testing.assert_allclose(out['total_value_usd'], zonal['avoided_total_value_usd'], rtol=3e-6, atol=0)
+    assert out['total_value_usd'].sum() == pytest.approx(7_140_523_000, rel=1e-6)
+
+
+def test_missing_input_coverage_countries_are_na_and_tkl_stays_zero():
+    """ATF, CXR, MCO and NFK are confirmed missing raster inputs (not zero), while TKL and other
+    author-confirmed zeros remain 0.0 and positive values stay unchanged."""
+    zonal = pd.DataFrame({
+        'iso3_r250_label': ['ATF', 'CXR', 'MCO', 'NFK', 'TKL', 'QAT', 'XKX'],
+        'pixel_count': [10, 10, 10, 10, 10, 10, 10],
+        'value_usd': [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 610504.68],
+    })
+    out = chain.country_values_from_zonal(zonal, 'value_usd').set_index('iso3_r250_label')
+    for code in ('ATF', 'CXR', 'MCO', 'NFK'):
+        assert np.isnan(out.loc[code, 'landslide_mitigation_gep'])
+    assert out.loc['TKL', 'landslide_mitigation_gep'] == 0.0
+    assert out.loc['QAT', 'landslide_mitigation_gep'] == 0.0
+    assert out.loc['XKX', 'landslide_mitigation_gep'] == 610504.68
+
+    comps = pd.DataFrame({
+        'iso3_r250_label': ['ATF', 'CXR', 'MCO', 'NFK', 'TKL', 'XKX'],
+        'landslide_mitigation_gep': [0.0, 0.0, 0.0, 0.0, 0.0, 610504.68],
+        'avoided_deaths_sum': [0.0, 0.0, 0.0, 0.0, 0.0, 0.53],
+        'deaths_value_usd': [0.0, 0.0, 0.0, 0.0, 0.0, 416998.57],
+        'buildings_value_usd': [0.0, 0.0, 0.0, 0.0, 0.0, 61398.49],
+        'roads_value_usd': [0.0, 0.0, 0.0, 0.0, 0.0, 132107.62],
+    })
+    masked = chain.mask_missing_input_coverage(
+        comps,
+        value_columns=['landslide_mitigation_gep', 'avoided_deaths_sum',
+                       'deaths_value_usd', 'buildings_value_usd', 'roads_value_usd'],
+    ).set_index('iso3_r250_label')
+    for code in ('ATF', 'CXR', 'MCO', 'NFK'):
+        assert masked.loc[code].isna().all()
+    assert masked.loc['TKL', 'landslide_mitigation_gep'] == 0.0
+    assert masked.loc['XKX', 'landslide_mitigation_gep'] == 610504.68
