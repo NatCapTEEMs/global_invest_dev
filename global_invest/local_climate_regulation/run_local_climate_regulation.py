@@ -1,14 +1,9 @@
-"""Full local-climate-regulation GEP run: the committed urban-cooling valuation -> report.
+"""Run the selected local-climate-regulation account and its report.
 
-Thin runner: builds ONE tree and executes it. Inputs are published by each task itself
-(publish_inputs in the tasks module); base_data_dir is resolved by ProjectFlow (default /
-machine.env), never hardcoded here.
-
-Requires (es_parameters row): local_climate_regulation_gep.csv under base_data/global_invest/
-local_climate_regulation/ (the drive's committed final, which is also the test anchor; the same
-directory holds the v02 and December 2025 lineage versions and a city-month sample). The v04
-correction's own inputs -- the IEA-CMCC CDD file and the v2_nkd energy workbook -- are the
-open asks; with them the correction becomes reproducible from raw.
+The imported_final basis retains the author table for comparison. The written_method
+basis prices the library calculation using its saved regression and city-month data,
+with explicit population gaps and source-quality exclusions. Configure the selected
+basis and inputs in es_parameters; partial coverage is retained in the report.
 """
 import hazelbean as hb
 
