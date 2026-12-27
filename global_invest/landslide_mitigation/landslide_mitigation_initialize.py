@@ -3,10 +3,9 @@
 The prediction tree follows the source run script's task tree. Raw inputs are staged at
 base_data/landslide_mitigation/input_data_raw (50.5 GiB, see the base_data changelog).
 
-Status: the staged zonal statistics come from one end-to-end cluster run of the v0.2.0 port. The
-account prices that run's deaths with its shared value-of-life panel (vsl_2026_11). Against the authors'
-v0.2.1 table the deaths are 9.7% fewer (570.66 against 632.02), a gap not yet isolated, so the
-numbers are provisional.
+Status: the account reads the authors' v0.3.0 country table, which values avoided deaths, building
+damage and road damage. The prediction tree is still the v0.2.0 port, which estimates deaths only
+by an earlier method, so a run of it is labelled deaths only and does not reproduce the account.
 """
 from global_invest.landslide_mitigation import landslide_mitigation_tasks
 
@@ -36,7 +35,10 @@ def build_gep_service_task_tree(p):
 
 def build_gep_service_prediction_task_tree(p):
     """Full landslide calculation, following the v0.2.0 source run script's tree: input data ->
-    preprocessing -> stability model -> valuation -> tables, then the country table and report."""
+    preprocessing -> stability model -> valuation -> tables, then the country table and report.
+    v0.2.0 has no building or road damage, so the country table holds deaths only."""
+    if getattr(p, 'landslide_value_components', None) is None:
+        p.landslide_value_components = ['deaths']
     # Tasks publish their own inputs; the builder calls the same (idempotent) publish_inputs
     # only because add_iterator reads p.run_in_parallel at BUILD time.
     landslide_mitigation_tasks.publish_inputs(p)

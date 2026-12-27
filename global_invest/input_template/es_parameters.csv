@@ -379,7 +379,13 @@ landslide_mitigation,force_run,false
 landslide_mitigation,run_in_parallel,true
 landslide_mitigation,num_workers,8
 landslide_mitigation,processing_resolution,2000
-landslide_mitigation,landslide_zonal_statistics_path,global_invest/landslide_mitigation/cluster_run_2019/zonal_statistics_2019.csv
+landslide_mitigation,landslide_zonal_statistics_path,global_invest/landslide_mitigation/author_v0.3.0/zonal_statistics_2019.csv
+landslide_mitigation,landslide_zonal_statistics_source,"the authors' v0.3.0 country table for 2019 (m-braaksma/landslide_mitigation, release/v0.3.0, run of 4 Nov 2026, sha256 855b398b...): avoided deaths, and avoided building and road damage in 2019 US$. The earlier deaths-only table of the v0.2.0 port is cluster_run_2019/zonal_statistics_2019.csv, which needs landslide_value_components set to [""deaths""]"
+landslide_mitigation,landslide_value_components,"[""deaths"", ""buildings"", ""roads""]"
+landslide_mitigation,landslide_vsl_age_basis,median
+landslide_mitigation,landslide_vsl_age_basis_source,"median: the landslide authors' rule, life expectancy at birth less the median age, as in their write-up, which reproduces their submitted values. elderly, for comparison: the rule of air filtration and sandstorm prevention, remaining life expectancy at the 75th-percentile age, read from the air_filtration rows"
+landslide_mitigation,landslide_elevation_path,seals/static_regressors/alt_m.tif
+landslide_mitigation,landslide_lulc_path_template,lulc/esa/lulc_esa_{year}.tif
 crop_provision,fao_input_path,global_invest/crop_provision/Value_of_Production_E_All_Data.csv
 crop_provision,faostat_aggregate_areas_path,global_invest/fao/faostat_aggregate_areas.csv
 crop_provision,faostat_aggregate_items_path,global_invest/fao/faostat_aggregate_items.csv
@@ -454,6 +460,8 @@ air_filtration,air_filtration_age_structure_path,global_invest/air_filtration/ge
 air_filtration,air_filtration_age_structure_source,"the 2019 single-year age structure in Raahil Madhok's updated code (gep-aq.zip, his email of 29 Oct 2026, sha256 9e8ea3a6...), staged unchanged in gep_aq_20261029 with his age_75.csv, vsl.csv and both scripts (SHA256SUMS.txt). The archive does not name the file's source. The write-up names the US Census International Database, and the file's layout matches its export"
 air_filtration,air_filtration_genc_correspondence_path,global_invest/air_filtration/genc_iso3_r250_correspondence.csv
 air_filtration,air_filtration_elderly_age_percentile,75
+air_filtration,air_filtration_life_table_path,global_invest/air_filtration/wpp2024_life_table_2019/lt_complete_both_2019_csvparsed.csv
+air_filtration,air_filtration_life_table_source,"UN World Population Prospects 2024, complete life table, medium variant, both sexes: the 2019 rows of WPP2024_Life_Table_Complete_Medium_Both_1950-2023.csv.gz (sha256 0d52b5d4...), the source of the shared panel's life expectancy at birth. Remaining life expectancy at the elderly age is its ex column"
 coastal_protection,coastal_protection_coral_reef_path,global_invest/coastal_protection/coral_reefs_annual_expected_benefit_nfamara.xlsx
 coastal_protection,coastal_protection_coral_reef_source,"Beck et al. (2018) coral reef flood protection, read from the workbook's Sheet4: 2,529 coastal study units, summed by country on BCD50_USD1, the annual expected built capital avoided damaged (50% damage at 1 m depth) in 2011 USD (Coastal_Protection.docx of 20 December 2026 and Coral_Reef_Flood_Protection_Data_Description.docx). Workbook sha256 493d47032cd6f91f3ba62cdcdc47c7288b9a322604d41dfcd76ac0088f8da895. Legacy Sheet1 carried BC_USD11 (protected built capital) and is retained only as a historical anchor."
 coastal_protection,coastal_protection_mangrove_excluded_path,global_invest/coastal_protection/mangrove_excluded_geospatial_errors.csv
@@ -462,8 +470,6 @@ coastal_protection,coastal_protection_mangrove_small_area_excluded,"[""ABW"", ""
 coastal_protection,coastal_protection_mangrove_small_area_excluded_source,"the 18 countries the same appendix, items 1-2, removed for holding under 100 ha of mangroves, because its global model is not precise enough for areas that small; their mangrove component is not estimated, so it is missing, not zero"
 coastal_protection,coastal_protection_us_cpi_input_path,global_invest/coastal_protection/us_cpi_u_annual_bls.csv
 coastal_protection,coastal_protection_us_cpi_source,"Official BLS CPI-U, US city average, all items, not seasonally adjusted, 1982-84=100, annual averages (2011=224.939, 2019=255.657), https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm (coastal_protection only; VSL/utilities CPIAUCSL unchanged)"
-landslide_mitigation,landslide_elevation_path,seals/static_regressors/alt_m.tif
-landslide_mitigation,landslide_lulc_path_template,lulc/esa/lulc_esa_{year}.tif
 pollination,pollination_crosswalk_m49_iso3_path,global_invest/pollination/fao/crosswalks/crosswalk_m49_iso3.csv
 pollination,pollination_fao_classification_path,global_invest/pollination/fao/crosswalks/fao_classification.csv
 pollination,pollination_crosswalk_fao_cropgrids_path,global_invest/pollination/fao/crosswalks/crosswalk_fao_cropgrids.csv

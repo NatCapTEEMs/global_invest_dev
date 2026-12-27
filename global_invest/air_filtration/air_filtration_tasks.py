@@ -62,7 +62,13 @@ def gep_calculation(p):
         raise ValueError('age-structure codes without an r250 country: %s'
                          % sorted(ages.loc[ages['iso3_r250_id'].isna(), 'GENC'].unique()))
     elderly = af.age_at_population_percentile(ages, float(p.air_filtration_elderly_age_percentile), 'iso3_r250_id')
-    vsl_table = af.vsl_with_age_statistic(panel, elderly)
+    # The remaining life expectancy at that age, from the life table the panel's life expectancy
+    # at birth comes from. Regional aggregates carry no ISO3 code.
+    life_table = pd.read_csv(p.air_filtration_life_table_path, encoding='utf-8-sig', keep_default_na=False,
+                             na_values=[''], usecols=['ISO3_code', 'Time', 'SexID', 'AgeGrpStart', 'ex'])
+    life_table = life_table[life_table['ISO3_code'].notna() & (life_table['SexID'] == 3)
+                            & (life_table['Time'] == int(p.gep_base_year))]
+    vsl_table = af.vsl_with_age_statistic(panel, elderly, life_table)
     hb.log('VSL from the elderly age (%g%%): %s'
            % (float(p.air_filtration_elderly_age_percentile), vsl_table['vsl_source'].value_counts().to_dict()))
     vsl, repriced = af.vsl_from_shared_panel(workbook, r250_order, vsl_table)

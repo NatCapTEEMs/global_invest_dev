@@ -24,7 +24,7 @@ from global_invest.landslide_mitigation import landslide_mitigation_initialize
 if __name__ == '__main__':
 
     p = hb.ProjectFlow()
-    p.project_name = 'gep_landslide_mitigation'
+    p.project_name = 'gep_landslide_mitigation/versions/median_age_20261218'
     # The rendering task passes the project it is reporting on; the home path is the
     # fallback for someone opening this qmd directly.
     p.project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
@@ -59,19 +59,16 @@ prediction_year = p.prediction_years[-1]
 df = hb.df_read(p.results[service_label]['gep_by_country_base_year'])
 total_value = df[f'{service_label}_gep'].sum()
 
-# The zonal table beside it, for avoided deaths: the country table carries the value, and the
-# deaths are what the service is about.
-df_zonal = hb.df_read(p.results[service_label][f'zonal_statistics_{prediction_year}'])
-total_deaths = df_zonal['avoided_deaths_sum'].sum()
+# The components beside it: the country table carries the total alone.
+df_components = hb.df_read(p.results[service_label]['landslide_value_components_by_country'])
+total_deaths = df_components['avoided_deaths_sum'].sum()
+age_label = {'median': 'median', 'elderly': '75th-percentile'}[p.landslide_vsl_age_basis]
+parts = ', '.join(f"{c} ${df_components[c + '_value_usd'].sum():,.0f}" for c in p.landslide_value_components)
 
-p.gep_by_country_base_year_table = (
-    df_zonal.groupby('iso3_r250_label', as_index=False)
-            .agg(avoided_deaths_sum=('avoided_deaths_sum', 'sum'),
-                 avoided_value_sum_usd=('avoided_value_sum_usd', 'sum'))
-            .sort_values('avoided_value_sum_usd', ascending=False))
+p.gep_by_country_base_year_table = df_components.sort_values(f'{service_label}_gep', ascending=False)
 ```
 
-The analysis values landslide mitigation as the deaths that forest root cohesion averts. The stability of every 1km slope is computed twice for `{python} prediction_year` -- once with the mapped forest cover holding the soil, once with root cohesion removed -- and each stability index is turned into a landslide probability and then into expected deaths through a two-part fatality model. The difference between the two runs is `{python} f"{total_deaths:,.2f}"` avoided deaths, valued at each country's value of a statistical life at $`{python} f"{total_value:,.0f}"` in 2019 constant USD.
+The analysis values landslide mitigation as the losses that forest roots avert by holding slopes together. Expected losses are estimated for `{python} prediction_year` twice, with the mapped forest cover and with root reinforcement removed, and the difference is the service. It is `{python} f"{total_deaths:,.0f}"` avoided deaths. The value is $`{python} f"{total_value:,.0f}"` in 2019 US dollars: `{python} parts`. Deaths are valued with the life-years lost at the `{python} age_label` age. Four territories with confirmed missing raster input coverage (ATF, CXR, MCO and NFK) are reported as missing, while remaining zeros reflect zero estimated avoided loss or flat terrain (including TKL under the author's flat-atoll assumption).
 
 
 ## GEP by Country in Base Year, mapped
@@ -87,9 +84,10 @@ map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.colum
                     else [c for c in df.columns if c.endswith('_gep')][0])
 map_png_path = os.path.join(utilities.report_dir(),
                             f'{service_label}_gep_by_country_base_year_map.png')
+r250_map_vector_path = p.get_path('cartographic', 'ee', 'ee_r250_simplified300sec.gpkg')
 map_png_path = utilities.plot_gep_choropleth(
-    df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
-    title=f'{service_label} GEP by country', label=map_value_column)
+    df, map_value_column, r250_map_vector_path, map_png_path,
+    title=f'{service_label} GEP by country (2019 USD)', label=map_value_column)
 
 # The account read by region and by income group, which a country table cannot show.
 summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
@@ -122,8 +120,7 @@ summary_tables.get('subregion', 'No subregion column in this table.')
 
 ## GEP by Country in Base Year
 
-The country table carries the avoided deaths beside the value, because the deaths are what the
-service is about and the value follows from them.
+Avoided deaths, the value of each avoided loss and their sum, in 2019 US dollars.
 
 ```{python}
 p.gep_by_country_base_year_table

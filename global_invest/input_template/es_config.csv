@@ -9,7 +9,7 @@ crop_provision,crop_provision,commercial,2019.0,gross production value x land re
 livestock_provision,livestock_provision,commercial,2019.0,CWoN livestock revenue x CWoN land rental rate,computed,computed,computed,,n/a,n/a
 fisheries,fish_provision,,2019.0,resource rent (CWoN 2024),computed,computed,computed,,,
 erosion,erosion_control,,2019.0,crop production value,computed,computed,computed,,n/a,n/a
-landslide_mitigation,landslide_mitigation,,2019.0,VSL (avoided mortality),landslide_mitigation/input_data_raw,computed,computed,,n/a,ee_r264_id
+landslide_mitigation,landslide_mitigation,,2019.0,"VSL (deaths), replacement cost (buildings), repair cost (roads)",landslide_mitigation/input_data_raw,computed,computed,,n/a,ee_r264_id
 recreation,recreation_tourism,,2019.0,travel cost,computed,computed,computed,,cartographic/ee/ee_r250.gpkg,iso3_r250_id
 fire_protection,fire_protection,,2019.0,avoided damage,computed,computed,computed,,,
 water_supply,water_supply,hydropower,2019.0,resource rent (CWoN 2024),computed,computed,computed,,,

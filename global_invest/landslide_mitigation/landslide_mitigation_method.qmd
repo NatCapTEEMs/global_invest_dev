@@ -5,18 +5,61 @@ format: html
 
 ## Purpose
 
-Value the deaths that forest root cohesion averts by holding hillslopes together. The service is
-computed as a difference between two runs of the same model on the same grid: one in which forest
-roots reinforce the soil as the land-cover map says they do, and one in which root cohesion is
-removed entirely. Everything else -- terrain, soil, rainfall, population, roads, and the fitted
-statistical models -- is identical between the two, so the difference in predicted deaths is
-attributable to root reinforcement alone.
+Value the losses that forest roots avert by holding hillslopes together: deaths, damage to buildings
+and damage to roads. The service is a difference between two runs of one model. In the first, forest
+roots reinforce the soil as the land-cover map shows. In the second, root reinforcement is removed and
+terrain, soil, rainfall, people, buildings and roads stay the same. Removing all roots is an upper
+bound on the service, not a forecast of deforestation.
 
-This note describes what the code in `global_invest/landslide_mitigation/` does. The death
-calculation is a fold of `m-braaksma/landslide_mitigation` v0.2.0 (folded 2026-08-16). The authors'
-current release is v0.2.1 (14 September 2026), and the account prices the deaths with its
-value-of-life panel (see Valuation). The arithmetic lives in `landslide_mitigation_functions.py` as
-pure functions, and the pipeline and raster drivers in `landslide_mitigation_tasks.py`.
+## What the account reports
+
+The account reads the country table of the authors' release v0.3.0 (`m-braaksma/landslide_mitigation`,
+run of 4 November 2026, year 2019), staged as `landslide_zonal_statistics_path`. That release
+computes each loss as landslide probability × share of the cell affected, including debris-flow
+runout × people, buildings or roads exposed × vulnerability. One scale factor matches its deaths to
+the deaths recorded in 2007-2019, with a further factor for European high-income OECD countries.
+
+$$
+\text{value} \;=\; \text{avoided deaths} \times \text{VSL}
+\;+\; \text{avoided building damage} \;+\; \text{avoided road damage}
+$$
+
+| Avoided loss | Price | Adjustment by the authors |
+|---|---|---|
+| Deaths | Value of a statistical life (VSL) of the country | none |
+| Buildings, m² of footprint | Replacement cost per m², GEM Global Exposure Model, 2021 converted to 2019 US$, without contents | × 3.85, from reported house losses in 14 countries |
+| Roads, m | Reconstruction cost per m, World Bank ROCKS, scaled by construction price level, 2019 US$ | × 38, from US landslide repair spending |
+
+The VSL prices deaths only and is applied once, in `value_components`. Building and road values
+arrive in dollars and are added as they are. The three losses do not overlap.
+
+**Value of a statistical life.** The shared panel (`landslide_mitigation_vsl_panel_path`) transfers
+a US value of $9.9M in 2019 US$ by GDP per capita (World Bank `NY.GDP.PCAP.KD`) and life-years lost,
+at income elasticity 1. It is the panel the v0.3.0 table was priced with. `landslide_vsl_age_basis`
+sets how life-years lost are measured:
+
+- `median` (the default) is the landslide authors' rule: life expectancy at birth less the median
+  age. It gives $7.14bn and reproduces their submitted country values.
+- `elderly` is kept for comparison. It is the rule of air filtration and sandstorm prevention, the
+  remaining life expectancy at the 75th-percentile age, chosen for deaths from air pollution. It
+  gives $7.51bn.
+
+The two rules differ only in the value of deaths.
+
+**Zeros.** The authors' code replaces a missing input cell with zero before the country sum. A zero in
+their table can therefore mean no avoided loss or no data, and the table does not say which. 48
+countries have a zero total.
+
+**Deaths only.** The sections below describe the library's own port of the earlier release, v0.2.0,
+which estimates deaths by a different model and has no buildings or roads. The account no longer
+uses it. `build_gep_service_prediction_task_tree` still runs it, and labels its output deaths only.
+
+# The earlier deaths model (v0.2.0)
+
+This part describes what the prediction code in `global_invest/landslide_mitigation/` does, folded
+from `m-braaksma/landslide_mitigation` v0.2.0 on 16 August 2026. The arithmetic lives in
+`landslide_mitigation_functions.py` as pure functions, and the pipeline and raster drivers in
+`landslide_mitigation_tasks.py`.
 
 ## Grid and inputs
 
@@ -202,29 +245,15 @@ where it comes out negative are counted and warned about rather than silently fl
 
 ## Valuation
 
-Avoided deaths are priced at the **value of a statistical life**, per country, in 2019 constant USD
-to match the rest of GEP.
-
-The default schedule is the account's shared life-years-lost panel
-(`landslide_mitigation_vsl_panel_path`, `vsl_2026_11`): a US anchor of $9.9M in 2019 USD,
-transferred to each country by the ratio of GDP per capita (World Bank `NY.GDP.PCAP.KD`, constant
-2015 US$, 2019) times life years lost (UN World Population Prospects 2024 life expectancy minus
-median age), at income elasticity 1, with World Bank region-median and global-median fallbacks.
-That is the authors' v0.2.1 construction with the two changes Matt Braaksma's email of 30 October
-2026 states: the fixed $9.9M anchor in place of EPA's $7.9M (2008 USD) carried to $9,876,237, and
-non-PPP GDP in place of PPP. "Constant US$" is read as `NY.GDP.PCAP.KD`, because his updated code is
-not public. All 250 account countries are covered (207 direct, 41 region, 2 global) and each row
-records its tier in a `vsl_source` column. The v0.2.1 panel stays staged in `vsl_2026_09`.
-
-Blanking that parameter row recovers the OECD schedule. There, countries with a published OECD
-country estimate take it directly; the published figures are 2022 USD with a power-of-ten
-multiplier, scaled up and deflated to 2019 by the PMPRB CPI-based cumulative price-adjustment
-factor of 1.050. Countries without a direct estimate take their income group's figure from Table
-6.1 of OECD (2025), *Mortality Risk Valuation in Policy Assessment*: 7.1 USD million for
+Inside this model, avoided deaths are priced per country at the panel's median-age value of a
+statistical life. Blanking the panel row recovers the OECD schedule, in 2019 US$. There, countries
+with a published OECD country estimate take it directly. The published figures are 2022 USD with a
+power-of-ten multiplier, scaled up and deflated to 2019 by the PMPRB CPI-based cumulative
+price-adjustment factor of 1.050. Countries without a direct estimate take their income group's figure
+from Table 6.1 of OECD (2025), *Mortality Risk Valuation in Policy Assessment*: 7.1 USD million for
 high-income OECD, 7.9 for high-income non-OECD, and 1.1 for the upper-middle, lower-middle and
-low-income groups; a row whose income group is unclassified takes the global figure of 2.7 USD
-million, deflated the same way. The run logs the OECD-priced total beside the panel-priced one, so
-the two schedules stay comparable.
+low-income groups. A row whose income group is unclassified takes the global figure of 2.7 USD
+million, deflated the same way.
 
 The per-country values are joined onto the EE r264 correspondence and rasterized onto the 1km grid,
 so every pixel carries its country's VSL. The service's value raster is the avoided-death raster
@@ -235,17 +264,14 @@ Note that the r264 correspondence splits large countries into sub-regions. Each 
 its country's ISO3 and therefore its national VSL, which is what the rasterization needs. The
 country table sums the sub-regions back together in `gep_calculation` (`country_values_from_zonal`).
 
-## What the account reports
+## The earlier result
 
-The default GEP run does not recompute the rasters. `gep_calculation` reads the zonal table of the
-v0.2.0 port's cluster run (21 August 2026, staged as `landslide_zonal_statistics_path`), prices its
-avoided deaths at the shared panel and sums the r264 sub-regions to countries. A sub-region with no
-valid pixel has no estimate: every cell it touches is near-flat, lacks an input or lies outside the
-grid. It is left missing before the sum, so a country with no valid pixel anywhere is missing, not
-zero. On the staged table this gives $288,315,488.73 in 2019 USD, with 227 countries valued, 6
-measured zeros (valid pixels and no avoided deaths) and 17 missing.
+The cluster run of this model (21 August 2026, `cluster_run_2019/zonal_statistics_2019.csv`) at the
+panel's median-age VSL gives $288,315,488.73 in 2019 US$. It values 227 countries, with 6 measured
+zeros (valid pixels and no avoided deaths) and 17 missing. A sub-region with no valid pixel is left
+missing before the sum, so a country with no valid pixel anywhere is missing, not zero.
 
-## What the module does not do
+## What the earlier model does not do
 
 - The stability model is static: one specific discharge from a climatological rainfall normal, not an
   event-based or seasonal hydrology.

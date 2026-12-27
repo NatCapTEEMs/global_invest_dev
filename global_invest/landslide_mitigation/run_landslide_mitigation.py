@@ -1,5 +1,5 @@
-"""Full landslide-mitigation GEP run. Thin runner: one tree, executed. Folded from
-m-braaksma/landslide_mitigation v0.2.0."""
+"""Landslide-mitigation GEP run: the authors' v0.3.0 country table (m-braaksma/landslide_mitigation),
+valued and reported. Thin runner: one tree, executed."""
 import hazelbean as hb
 
 from global_invest.landslide_mitigation import landslide_mitigation_initialize
@@ -24,8 +24,10 @@ def run_project(p):
 
 if __name__ == '__main__':
 
-    # Create ProjectFlow object
-    p = hb.ProjectFlow(project_name='gep_landslide_mitigation', run_mode='check')
+    # Create ProjectFlow object. This folder is the account's version: deaths, buildings and roads, at
+    # the authors' median age. projects/gep_landslide_mitigation holds the earlier deaths-only results
+    # and versions/three_components_20261218 the 75th-percentile age, so neither is read nor written.
+    p = hb.ProjectFlow(project_name='gep_landslide_mitigation/versions/median_age_20261218', run_mode='check')
 
     # Run the project
     run_project(p)

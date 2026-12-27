@@ -23,6 +23,7 @@ from osgeo import gdal, osr
 
 import hazelbean as hb
 from global_invest import utilities
+from global_invest.air_filtration import air_filtration_functions as af
 from global_invest.landslide_mitigation import landslide_mitigation_functions as lmf
 
 
@@ -2496,8 +2497,47 @@ def gep_result(p):
     utilities.render_service_results(p)
 
 
+def vsl_by_country(p):
+    """The value of a statistical life per country for avoided deaths, or None for the table's own.
+
+    `landslide_vsl_age_basis` names the age life-years lost are counted from. 'median', the default,
+    is the landslide authors' rule, which the shared panel holds already: life expectancy at birth
+    less the median age. 'elderly', for comparison, is the rule air filtration and sandstorm
+    prevention use, read from their own es_parameters rows so the account has one definition of it:
+    the remaining life expectancy at the 75th-percentile age.
+    """
+    panel_path = getattr(p, 'landslide_mitigation_vsl_panel_path', None)
+    if not panel_path:
+        return None
+    panel = hb.df_read(str(p.get_path(panel_path)))
+    if p.landslide_vsl_age_basis == 'elderly':
+        utilities.hydrate_es_parameters(p, 'air_filtration', log=hb.log)
+        # GENC 'NA' is Namibia, so only empty cells are missing.
+        read = {'encoding': 'utf-8-sig', 'keep_default_na': False, 'na_values': ['']}
+        ages = pd.read_csv(p.air_filtration_age_structure_path, dtype=str, **read)
+        genc = pd.read_csv(p.air_filtration_genc_correspondence_path, **read)
+        ages = ages.merge(genc[['genc_code', 'iso3_r250_id']], left_on='GENC', right_on='genc_code',
+                          how='left', validate='many_to_one')
+        elderly = af.age_at_population_percentile(
+            ages, float(p.air_filtration_elderly_age_percentile), 'iso3_r250_id')
+        life_table = pd.read_csv(p.air_filtration_life_table_path,
+                                 usecols=['ISO3_code', 'Time', 'SexID', 'AgeGrpStart', 'ex'], **read)
+        life_table = life_table[life_table['ISO3_code'].notna() & (life_table['SexID'] == 3)
+                                & (life_table['Time'] == int(p.gep_base_year))]
+        panel = af.vsl_with_age_statistic(panel, elderly, life_table)
+    elif p.landslide_vsl_age_basis != 'median':
+        raise ValueError("landslide_vsl_age_basis is 'elderly' or 'median', not %r" % p.landslide_vsl_age_basis)
+    p.L.info('Value of a statistical life, %s age: %s'
+             % (p.landslide_vsl_age_basis, panel['vsl_source'].value_counts().to_dict()))
+    return panel.set_index('iso3_r250_label')['vsl_usd']
+
+
 def gep_calculation(p):
     """One row per country, under the key every other service writes.
+
+    The value is the sum of the avoided losses named in `landslide_value_components`: deaths,
+    building damage and road damage. Each one is written beside the total in
+    landslide_value_components_by_country.csv, and the country table carries the total alone.
 
     compute_zonal_statistics writes a table per prediction year on the r264 boundary, where a
     country split into territories appears once per territory. The account reads
@@ -2506,12 +2546,13 @@ def gep_calculation(p):
     """
     publish_inputs(p)
     service_results, already_done = utilities.begin_gep_calculation(
-        p, 'landslide_mitigation', log=p.L.info)
+        p, 'landslide_mitigation', log=p.L.info,
+        extra_results={'landslide_value_components_by_country': os.path.join(
+            p.cur_dir, 'landslide_value_components_by_country.csv')})
     # Published before the guards, so a skipped rerun still tells the report where to look. The
-    # zonal table is a local run's if this machine has done one, otherwise the staged cluster
-    # run's: predicting landslides is tiled over a global 1 km grid and is not something to redo
-    # for a country table. The report reads it for avoided deaths, which the country table does
-    # not carry.
+    # zonal table is a local run's if this machine has done one, otherwise the staged one, the
+    # authors' v0.3.0 table: predicting landslides is tiled over a global 1 km grid and is not
+    # something to redo for a country table.
     year = int(p.gep_base_year)
     zonal_path = os.path.join(p.tables_figures_dir, f'zonal_statistics_{year}.csv')
     if not hb.path_exists(zonal_path):
@@ -2526,20 +2567,20 @@ def gep_calculation(p):
             f'one per prediction year into {p.tables_figures_dir}, and es_parameters names a '
             f'staged one at landslide_zonal_statistics_path; neither is present.')
 
-    zonal = pd.read_csv(zonal_path)
-    # with the shared VSL panel configured, the account prices the zonal deaths itself; the
-    # staged value column (priced upstream at the OECD schedule) stays beside it in the log
-    panel_path = getattr(p, 'landslide_mitigation_vsl_panel_path', None)
-    if panel_path:
-        panel = pd.read_csv(str(p.get_path(panel_path)))
-        zonal = zonal.merge(panel[['iso3_r250_label', 'vsl_usd']], on='iso3_r250_label', how='left')
-        zonal['value_usd'] = zonal['avoided_deaths_sum'] * zonal['vsl_usd']
-        p.L.info('Deaths priced at the shared life-years-lost VSL panel; the staged OECD-priced '
-                 'column sums to %s beside it.'
-                 % format(zonal['avoided_value_sum_usd'].sum(), ',.2f'))
-    else:
-        zonal['value_usd'] = zonal['avoided_value_sum_usd']
-    per_country = lmf.country_values_from_zonal(zonal, 'value_usd')
+    zonal = lmf.value_components(hb.df_read(zonal_path), vsl_by_country(p), p.landslide_value_components)
+    per_country = lmf.country_values_from_zonal(zonal, 'total_value_usd')
+    # over the same zones with a valid pixel as the total
+    components = zonal[zonal['pixel_count'] > 0].groupby('iso3_r250_label', as_index=False)[
+        ['avoided_deaths_sum'] + ['%s_value_usd' % c for c in lmf.AVOIDED_LOSSES]].sum(min_count=1)
+    components = per_country.merge(components, on='iso3_r250_label', how='left')
+    components = lmf.mask_missing_input_coverage(
+        components,
+        value_columns=['landslide_mitigation_gep', 'avoided_deaths_sum']
+                      + ['%s_value_usd' % c for c in lmf.AVOIDED_LOSSES],
+    )
+    hb.df_write(components, service_results['landslide_value_components_by_country'])
+    for component in p.landslide_value_components:
+        p.L.info('Avoided %s: %s USD' % (component, format(components['%s_value_usd' % component].sum(), ',.2f')))
 
     df_gep = utilities.country_attributes(p).merge(per_country, on='iso3_r250_label', how='left')
     df_gep['year'] = year
