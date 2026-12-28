@@ -62,9 +62,10 @@ if __name__ == '__main__':
         p.base_data_dir, 'coastal_carbon', 'maxwell_2024_marsoc_0_100cm.tif'
     )
 
-    # Optional: mean annual precipitation raster (mm/yr) for tropical wet/dry split
-    p.precipitation_path = os.path.join(
-        p.base_data_dir, 'coastal_carbon', 'mean_annual_precipitation_mm.tif'
+    # Beck V3, 1991–2020. Set to None to use the legacy BGB method.
+    p.mangrove_koppen_path = os.path.join(
+        p.base_data_dir, 'coastal_carbon', 'Beck_Koppen_Geiger_V3',
+        '1991_2020', 'koppen_geiger_0p00833333.tif'
     )
 
     # Reference raster for area calculation (ha per cell)

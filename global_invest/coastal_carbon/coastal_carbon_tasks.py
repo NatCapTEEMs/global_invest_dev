@@ -387,7 +387,7 @@ def task_calculate_mangrove_carbon_stock(p):
     Delegates the heavy lifting to
     coastal_carbon_functions.compute_mangrove_carbon_stock_with_sanderman:
       - AGB: Hamilton & Friess (2018) latitude regression
-      - BGB: AGB x IPCC 2014 zone-specific ratio (uses p.precipitation_path if set)
+      - BGB: AGB x IPCC zone ratio from Beck V3, with latitude fallback
       - SOC: Sanderman 0--100 cm raster at p.mangrove_soc_path, scaled to
              30 cm (fallback otherwise)
     """
@@ -396,7 +396,8 @@ def task_calculate_mangrove_carbon_stock(p):
     )
     stock_marker_path = os.path.join(p.cur_dir, 'task_finished.json')
     mangrove_soc_path = getattr(p, 'mangrove_soc_path', None)
-    precipitation_path = getattr(p, 'precipitation_path', None)
+    beck_path = getattr(p, 'mangrove_koppen_path', None)
+    precipitation_path = None if beck_path else getattr(p, 'precipitation_path', None)
     mangrove_stock_metadata = {
         'algorithm_version': (
             coastal_carbon_functions.MANGROVE_CARBON_STOCK_ALGORITHM_VERSION
@@ -406,6 +407,7 @@ def task_calculate_mangrove_carbon_stock(p):
             coastal_carbon_functions.MANGROVE_SOIL_SOURCE_DEPTH_CM
         ),
         'soil_source': _optional_file_fingerprint(mangrove_soc_path),
+        'beck_source': _optional_file_fingerprint(beck_path),
         'precipitation_source': _optional_file_fingerprint(precipitation_path),
     }
     mangrove_area_csv_path = getattr(
@@ -454,6 +456,7 @@ def task_calculate_mangrove_carbon_stock(p):
         eez_ids=eez_ids,
         sanderman_soc_path=mangrove_soc_path,
         precipitation_path=precipitation_path,
+        beck_path=beck_path,
     )
     df_stock = df_stock.rename(columns={
         'agb_c_total_mg': 'mangrove_agb_c_total_mg',
