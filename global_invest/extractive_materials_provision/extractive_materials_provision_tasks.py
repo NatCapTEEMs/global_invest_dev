@@ -11,10 +11,10 @@ import pandas as pd
 from global_invest import utilities
 from global_invest.extractive_materials_provision import extractive_materials_provision_functions as emf
 
-# Applied to (mineral rents share x GDP) in the valuation. Its provenance is UNDOCUMENTED: no
-# source in the code, the drive submission or its raw_data notes. Do not change it without a
-# documented source, because the staged reference output embeds it.
-MINERAL_RENT_GEP_FACTOR = 0.49
+# Mineral rents already represent nature's contribution, so the full rent is valued with no
+# further attribution factor.
+MINERAL_RENT_GEP_FACTOR = 1.0
+MINERAL_RENT_SIGNATURE = 'full_mineral_rent_signature.json'
 # The World Bank CSVs ship UTF-8 with a byte-order mark, which -sig strips (EE spec).
 WORLD_BANK_CSV_ENCODING = 'utf-8-sig'
 
@@ -67,12 +67,28 @@ def gep_calculation(p):
 
     if not p.run_this:
         return p
-    reason = utilities.reuse_reason(p, 'extractive_materials_provision',
-                                    list(service_results.values()))
+    gpkg_path = hb.replace_ext(service_results['gep_by_country_base_year'], 'gpkg')
+    xlsx_path = hb.replace_ext(service_results['gep_by_year'], 'xlsx')
+    # The country list and the map boundaries shape the published table and the map as much as
+    # the two World Bank series do, so a change to either invalidates the outputs.
+    signature = {
+        'settings': {'mineral_rent_factor': MINERAL_RENT_GEP_FACTOR,
+                     'base_year': int(p.gep_base_year), 'method': 'full-rent-v1'},
+        'inputs': {name: utilities.file_fingerprint(getattr(p, name))
+                   for name in ('gep_attribution_input_path', 'gep_quantity_input_path',
+                                'df_countries_csv_path', 'gdf_countries_vector_simplified_path')},
+    }
+    signature_path = os.path.join(p.cur_dir, MINERAL_RENT_SIGNATURE)
+    reason = utilities.outputs_reuse_reason(
+        list(service_results.values()) + [xlsx_path, gpkg_path], signature, signature_path)
     if reason is None:
         hb.log('extractive_materials_provision reuses its gep outputs: the signature is unchanged.')
         return
     hb.log('extractive_materials_provision recomputes its gep, %s' % reason)
+    # The signature is the claim that every output matches it. Removing it before the first
+    # write means a run that stops part way leaves outputs that the next run recomputes.
+    if hb.path_exists(signature_path):
+        os.remove(signature_path)
     hb.log("Starting GEP calculation for extractive materials provision.")
 
     base_year = int(p.gep_base_year)
@@ -98,6 +114,10 @@ def gep_calculation(p):
     df_gep_by_country_year = df_gep_by_country_year_mineral.copy()
     df_gep_by_country_base_year = df_gep_by_country_year.loc[df_gep_by_country_year['year'] == base_year].copy()
     df_gep_by_year = utilities.sum_countries_to_year(df_gep_by_country_year, 'Value')
+    # A year in which no country reports a value is unknown, not zero: the 1960s carry no
+    # mineral rents at all, and a plain sum writes them as 0.
+    reported_years = df_gep_by_country_year.loc[df_gep_by_country_year['Value'].notna(), 'year'].unique()
+    df_gep_by_year.loc[~df_gep_by_year['year'].isin(reported_years), 'Value'] = float('nan')
 
     # Write to CSVs
     hb.df_write(df_gep_by_country_year_mineral, service_results['gep_by_country_year_mineral'])
@@ -107,12 +127,19 @@ def gep_calculation(p):
             df_gep_by_country_base_year, 'extractive_materials_provision')],
         service_results['gep_by_country_base_year'])
     hb.df_write(df_gep_by_year, service_results['gep_by_year'], handle_quotes='all')
-    hb.df_write(df_gep_by_year, hb.replace_ext(service_results['gep_by_year'], 'xlsx'), handle_quotes='all')
-    utilities.write_reuse_signature(p, 'extractive_materials_provision', list(service_results.values()))
+    hb.df_write(df_gep_by_year, xlsx_path, handle_quotes='all')
 
-    # Map only: the r264-expanded boundaries, each sub-region carrying its country's value.
-    gdf_gep_by_country_base_year = hb.df_merge(p.gdf_countries_simplified, df_gep_by_country_base_year, how='outer', left_on='ee_r264_id', right_on='ee_r264_id')
-    gdf_gep_by_country_base_year.to_file(service_results['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
+    # Map only: the r264-expanded boundaries, each sub-region carrying its country's value. The
+    # table above holds one row per country, so the country value reaches every r264 polygon of
+    # that country through the correspondence; nothing is divided, and the table still counts
+    # each country once.
+    r264_to_country = p.df_countries[['ee_r264_id', 'iso3_r250_label']].drop_duplicates('ee_r264_id')
+    country_values = df_gep_by_country_base_year.drop(
+        columns=[c for c in df_gep_by_country_base_year.columns if c.startswith('ee_r264')])
+    df_map_values = r264_to_country.merge(country_values, on='iso3_r250_label', how='left')
+    gdf_gep_by_country_base_year = hb.df_merge(p.gdf_countries_simplified, df_map_values, how='outer', left_on='ee_r264_id', right_on='ee_r264_id')
+    gdf_gep_by_country_base_year.to_file(gpkg_path, driver='GPKG')
+    utilities.write_outputs_signature(signature, signature_path)
 
     value_gep_base_year = df_gep_by_country_base_year['extractive_materials_provision_gep'].sum()
     hb.log(f"Total GEP value for base year {base_year}: {value_gep_base_year}")

@@ -7,15 +7,14 @@ format:
 ---
 
 Extractive materials provision covers mineral extraction. The account values it from two World
-Bank series, the share of a country's GDP that mineral rents represent and the GDP itself, with an
-attribution factor applied to the resulting rent. The base year is 2019, and values are 2019 US
+Bank series, the share of a country's GDP that mineral rents represent and the GDP itself, with the
+full rent attributed to nature. The base year is 2019, and values are 2019 US
 dollars at market exchange rates, the account's convention.
 
 ## Source
 
 The write-up is `Extractive_Mineral_Provision.docx` in the shared folder of current write-ups,
-and the authors' code is the `develop_yanxu` branch at `eff0d0b`. Both value mineral rents as a
-share of GDP (the World Bank's CWoN 2024 rents for ten minerals) times GDP times a factor λ.
+with the latest agreed correction in author commit `553dfbe` (28 December 2026). It values mineral rents as a share of GDP (the World Bank's CWoN 2024 rents for ten minerals) times GDP, without a second attribution discount.
 
 ## Quantity
 
@@ -31,14 +30,14 @@ path recorded in `es_config.csv` as `gep_attribution_input_path`. The staged fil
 
 ## Attribution
 
-A factor of 0.49 is applied to the rent. `MINERAL_RENT_GEP_FACTOR` holds it in the tasks module.
+Mineral rents already represent nature's contribution. Author commit `553dfbe` removes the extra 0.49 factor. The library now uses `MINERAL_RENT_GEP_FACTOR = 1.0`.
 
 ## Valuation
 
 `mineral_rent_gep` is the whole product:
 
 $$
-\text{GEP} = \frac{\text{mineral rent (\% of GDP)}}{100} \times \text{GDP (current USD)} \times 0.49
+\text{GEP} = \frac{\text{mineral rent (\% of GDP)}}{100} \times \text{GDP (current USD)}
 $$
 
 The task reads each wide World Bank CSV and passes the frame to `world_bank_wide_to_long`, which
@@ -52,15 +51,15 @@ value column by year for the time series.
 Country references are published at 30 arcsecond simplification for this service, rather than the
 300 arcsecond default the other modules use.
 
-## Coverage
+## Historical coverage before the December correction
 
-The published table is one row for each of the account's 250 countries, base year 2019, in
+The previously published table is one row for each of the account's 250 countries, base year 2019, in
 2019 USD. Of the 250, 88 carry a value, totalling \$99,544,328,382.62, 119 are computed zeros,
 and 43 rows are missing, kept as missing rather than zero because an input carries no data for
 those countries. A zero means the computation returned zero. A missing row means the data to
 compute one is absent.
 
-## Reproduction
+## Historical reproduction before the December correction
 
 The library equals the authors' own committed output of November 2025
 (`outputs/extractive_materials_provision_gep.csv`) country for country, all 207 values and the
@@ -99,26 +98,19 @@ the annual aggregation.
 
 ## Method constants
 
-`MINERAL_RENT_GEP_FACTOR = 0.49`, applied to mineral rents times GDP in the valuation.
+`MINERAL_RENT_GEP_FACTOR = 1.0`. A distinct full-rent output signature prevents reuse of the old discounted tables.
 
 ## Taken as given
 
 Both World Bank series are used as published.
 
-## What is open
+## Adopted result and remaining presentation choices
 
-The attribution factor has no stated source. The write-up writes GEP = λθ with no value for λ,
-and neither the authors' code, the drive submission nor its `raw_data` notes gives a source for
-0.49. The question is with the authors (open question 16). The factor stays as the authors set
-it until they answer.
+The full-rent correction is implemented and adopted. The 2019 total is $203,151,690,576.77, with 88 positive values, 119 reported zeros and 43 missing countries. The report and account table use these corrected results. The historical comparisons above retain the earlier 0.49 basis for reference. Removing that factor multiplies nonzero values by 1/0.49, an increase of 104.0816%, without changing coverage.
 
-The write-up and the authors' code compute 2019 international dollars. The account reports 2019
-US dollars at market exchange rates, as William's comment on the write-up states ("We are not
-using international dollars (PPP), just the normal US$ 2019"). Bringing the write-up and code to
-that convention is with the authors.
+The author now also applies a US GDP-deflator ratio to historical years. This library's 2019 base-year value already uses current 2019 USD; its other annual rows remain current-year USD under the recorded 3 December currency decision. They must be labelled current-year USD. Adopting the author's historical deflator series would change that separate account-wide decision; it is not required for the 2019 headline account.
 
-The staged GDP is the November 2025 download. Whether to refresh it to the current World Bank
-vintage, worth \$339,605,495.79, is an account decision.
+The staged GDP is the November 2025 download. The vintage comparison above was measured under the earlier 0.49 factor. A source-vintage refresh is separate from the adopted full-rent correction.
 
 `gep_by_country_year.csv` and `gep_by_country_year_mineral.csv` are the same table written twice.
 The valuation produces one row per country and year, so there is nothing for the second table to
