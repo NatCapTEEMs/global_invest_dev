@@ -1,13 +1,32 @@
 ---
-title: "Overview of Ecosystem Service: Coastal Carbon Storage"
-author: Yanxu Long
+title: "Global Climate Regulation Services (Coastal Carbon Retention)"
+author:
+  - name: Yanxu Long
+    affiliations:
+      - name: University of Minnesota
+        department: Department of Applied Economics
+        address: 1994 Buford Avenue
+        city: Saint Paul
+        state: Minnesota
+        country: United States
+        postal-code: 55108
+    orcid: 0000-0001-9800-4242
+    email: yxlong@umn.edu
+    url: https://yanxulong.github.io/
+  - name: Chiara Colesanti Senni
+    affiliations:
+      - name: University of Zurich
+        department: Department of Finance
+        address: Plattenstrasse 14
+        city: Zürich
+        country: Switzerland
+        postal-code: 8032
+    url: https://sites.google.com/view/chiaracolesantisenni/home
 date: today
 bibliography: references.bib
-abstract: |
-  ***These are primary results for internal review. Do not cite or circulate.***
 fig-cap-location: top
 execute:
-  freeze: auto
+  freeze: false
   echo: false
   warning: false
 format:
@@ -20,6 +39,7 @@ format:
     include-in-header:
       text: |
         \usepackage{caption}
+        \usepackage{needspace}
         \captionsetup{justification=centering}
   html:
     toc: true
@@ -37,6 +57,7 @@ format:
     number-sections: true
     fig-width: 6.5
     fig-dpi: 150
+    fig-format: png
 ---
 
 ```{python}
@@ -46,6 +67,7 @@ format:
 
 import os
 import sys
+import json
 import pandas as pd
 import hazelbean as hb
 
@@ -60,41 +82,68 @@ for repo_root in repo_root_candidates:
             sys.path.insert(0, repo_root)
         break
 
-from global_invest.coastal_carbon import coastal_carbon_initialization
+from global_invest.coastal_carbon.run_coastal_carbon_just_results import (
+    build_results_project,
+)
+from global_invest.coastal_carbon.coastal_carbon_functions import (
+    SEAGRASS_CARBON_STOCK_ALGORITHM_VERSION,
+    SEAGRASS_SOIL_C_DEPTH_CM,
+    SEAGRASS_SOIL_C_MG_HA_30CM,
+    SEAGRASS_SOIL_C_MG_HA_30CM_IQR,
+)
 
-if __name__ == '__main__':
+# Load existing outputs only. Do not build or execute the calculation tree
+# while rendering this report.
+p = build_results_project()
 
-    # ProjectFlow object
-    p = hb.ProjectFlow()
-    p.project_name = 'gep_coastal_carbon'
-    p.project_dir = os.path.join(
-        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', p.project_name
+seagrass_metadata_path = os.path.join(
+    p.seagrass_area_dir, 'run_summary.json'
+)
+if not os.path.exists(seagrass_metadata_path):
+    raise FileNotFoundError(
+        f'GlobalSeagrass run metadata not found: {seagrass_metadata_path}'
     )
-    p.base_data_dir = (
-        "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/"
-        "Shared drives/NatCapTEEMs/Files/base_data/submissions"
-    )
-    p.set_project_dir(p.project_dir)
+with open(seagrass_metadata_path, encoding='utf-8') as metadata_file:
+    seagrass_metadata = json.load(metadata_file)
+if seagrass_metadata.get('source_dataset') != 'GlobalSeagrass2019_2020':
+    raise ValueError('Report requires GlobalSeagrass2019_2020 metadata')
 
-    # Task tree. Use the calculation-only tree here; the full tree includes
-    # this Quarto render task and would recurse during report generation.
-    coastal_carbon_initialization.build_gep_service_calculation_task_tree(p, include_seagrass=True)
-
-    # Project level attributes - Data Paths
-
-    # Country boundaries (marine EEZ)
-    p.df_countries_marine_csv_path = p.get_path(
-        'cartographic', 'ee', 'eemarine_r566_correspondence.csv'
+seagrass_stock_marker_path = os.path.join(
+    p.intermediate_dir,
+    'task_calculate_seagrass_carbon_stock',
+    'task_finished.json',
+)
+if not os.path.exists(seagrass_stock_marker_path):
+    raise FileNotFoundError(
+        'Krause 30-cm seagrass stock marker not found; rerun coastal-carbon pipeline'
     )
-    p.gdf_countries_marine_vector_path = p.get_path(
-        'cartographic', 'ee', 'eemarine_r566_correspondence.gpkg'
+with open(seagrass_stock_marker_path, encoding='utf-8') as marker_file:
+    seagrass_stock_marker = json.load(marker_file)
+expected_seagrass_stock_metadata = {
+    'algorithm_version': SEAGRASS_CARBON_STOCK_ALGORITHM_VERSION,
+    'soil_depth_cm': SEAGRASS_SOIL_C_DEPTH_CM,
+    'soil_c_mg_per_ha': SEAGRASS_SOIL_C_MG_HA_30CM,
+}
+if (
+    seagrass_stock_marker.get('task_name') != 'task_calculate_seagrass_carbon_stock'
+    or seagrass_stock_marker.get('finished') is not True
+    or seagrass_stock_marker.get('metadata') != expected_seagrass_stock_metadata
+    ):
+    raise ValueError(
+        'Seagrass stock output is not current Krause 30-cm result; '
+        'rerun coastal-carbon pipeline'
     )
 
-    # Country boundaries (terrestrial r264). The CSV is consumed by
-    # gep_calculation to collapse the r566 _EEZ Totals down to iso3_r250.
-    p.df_countries_csv_path = p.get_path(
-        'cartographic', 'ee', 'ee_r264_correspondence.csv'
+salt_marsh_stock_marker_path = os.path.join(
+    p.intermediate_dir,
+    'task_calculate_salt_marsh_carbon_stock',
+    'task_finished.json',
+)
+if not os.path.exists(salt_marsh_stock_marker_path):
+    raise FileNotFoundError(
+        f'Salt-marsh stock marker not found: {salt_marsh_stock_marker_path}'
     )
+<<<<<<< Updated upstream
     p.gdf_countries_vector_path = p.get_path(
         'cartographic', 'ee', 'ee_r264_correspondence.gpkg'
     )
@@ -154,6 +203,10 @@ if __name__ == '__main__':
     p.execute()
 
     result = 'Done!'
+=======
+with open(salt_marsh_stock_marker_path, encoding='utf-8') as marker_file:
+    salt_marsh_stock_marker = json.load(marker_file)
+>>>>>>> Stashed changes
 ```
 
 ```{python}
@@ -168,60 +221,82 @@ import hazelbean as hb
 
 pd.set_option('display.float_format', '{:,.2f}'.format)
 pd.set_option('display.max_rows', 1000)
-from IPython.display import Image, display
+from IPython.display import Image, Latex, display
+
+def set_one_based_table_index(dataframe):
+    """Use reader-facing 1-based row numbers for rendered tables."""
+    table = dataframe.copy()
+    table.index = pd.RangeIndex(start=1, stop=len(table) + 1)
+    return table
 
 service_label = 'coastal_carbon'
 value_col = 'value'
+map_cmap = 'YlGn'
+missing_map_color = '#bdbdbd'
 results_display_dir = os.path.join(p.intermediate_dir, service_label, 'gep_result')
+figures_dir = os.path.join(p.project_dir, service_label)
 os.makedirs(results_display_dir, exist_ok=True)
+os.makedirs(figures_dir, exist_ok=True)
 
-base_year_path = p.results[service_label]['gep_by_country_base_year']
-if not os.path.exists(base_year_path):
-    raise FileNotFoundError(f"Coastal carbon base-year result not found: {base_year_path}")
+required_result_keys = (
+    'gep_by_eez_base_year',
+    'gep_by_country_base_year',
+)
+missing_result_keys = [
+    key for key in required_result_keys
+    if key not in p.results[service_label]
+]
+if missing_result_keys:
+    raise KeyError(
+        f'Coastal carbon result registry missing: {missing_result_keys}'
+    )
 
 for k, v in p.results[service_label].items():
     if not os.path.exists(v):
-        continue
+        raise FileNotFoundError(f'Coastal carbon result not found: {v}')
 
     df = hb.df_read(v)
+    if 'eemarine_r566_id' in df.columns:
+        df['eemarine_r566_id'] = pd.to_numeric(
+            df['eemarine_r566_id'], errors='raise'
+        ).astype('int64')
     setattr(p, k, df)
 
-    if k == 'gep_by_country_base_year':
+    if k == 'gep_by_eez_base_year':
         total_coastal_carbon_value = df[value_col].sum()
-        p.gep_by_country_base_year_table = df[['iso3_r250_name', value_col]]
-
-        if 'income_grp' in df.columns:
-            p.gep_by_income_grp_base_year_table = df.groupby('income_grp', as_index=False)[value_col].sum()
-            p.gep_by_income_grp_base_year_table = p.gep_by_income_grp_base_year_table[['income_grp', value_col]]
-        if 'region_un' in df.columns:
-            p.gep_by_region_un_base_year_table = df.groupby('region_un', as_index=False)[value_col].sum()
-            p.gep_by_region_un_base_year_table = p.gep_by_region_un_base_year_table[['region_un', value_col]]
-        if 'continent' in df.columns:
-            p.gep_by_continent_base_year_table = df.groupby('continent', as_index=False)[value_col].sum()
-            p.gep_by_continent_base_year_table = p.gep_by_continent_base_year_table[['continent', value_col]]
-        if 'subregion' in df.columns:
-            p.gep_by_subregion_base_year_table = df.groupby('subregion', as_index=False)[value_col].sum()
-
-        p.gep_by_country_base_year_table.to_csv(os.path.join(results_display_dir, 'gep_by_country_base_year_table.csv'), index=False)
-        hb.df_write(p.gep_by_income_grp_base_year_table, os.path.join(results_display_dir, 'gep_by_income_grp_base_year_table.csv'))
-        hb.df_write(p.gep_by_region_un_base_year_table, os.path.join(results_display_dir, 'gep_by_region_un_base_year_table.csv'))
-        hb.df_write(p.gep_by_continent_base_year_table, os.path.join(results_display_dir, 'gep_by_continent_base_year_table.csv'))
-        hb.df_write(p.gep_by_subregion_base_year_table, os.path.join(results_display_dir, 'gep_by_subregion_base_year_table.csv'))
+        eez_name_col = (
+            'eemarine_r566_name'
+            if 'eemarine_r566_name' in df.columns
+            else 'eemarine_r566_label'
+        )
+        p.gep_by_eez_base_year_table = set_one_based_table_index(
+            df[
+                ['eemarine_r566_id', eez_name_col, value_col]
+            ].rename(columns={
+                eez_name_col: 'EEZ',
+                value_col: 'Value (2019 int$)',
+            })
+        )
+        p.gep_by_eez_base_year_table.to_csv(
+            os.path.join(results_display_dir, 'gep_by_eez_base_year_table.csv'),
+            index=False,
+        )
 
         import numpy as np
         import matplotlib as mpl
 
-        gdf = hb.read_vector(p.gdf_countries_vector_simplified_path)
-        merge_key = None
-        for candidate_key in ['iso3_r250_label', 'iso3_r250_id', 'ee_r264_id']:
-            if candidate_key in gdf.columns and candidate_key in df.columns:
-                merge_key = candidate_key
-                break
-        if merge_key is None:
+        gdf = hb.read_vector(p.gdf_eez_vector_path)
+        gdf = gdf.loc[
+            gdf['eemarine_r566_label'].astype(str).str.endswith('_EEZ')
+        ].copy()
+        merge_key = 'eemarine_r566_id'
+        if merge_key not in gdf.columns or merge_key not in df.columns:
             raise KeyError(
-                f"No shared country key found between geometry columns {list(gdf.columns)} "
-                f"and result columns {list(df.columns)}"
+                f"EEZ key missing from geometry or result: {merge_key}"
             )
+        gdf[merge_key] = pd.to_numeric(
+            gdf[merge_key], errors='raise'
+        ).astype('int64')
         gdf = gdf.merge(df[[merge_key, value_col]], on=merge_key, how='left')
         gdf[value_col] = gdf[value_col].fillna(0)
         gdf['plot_value'] = gdf[value_col].where(gdf[value_col] > 0, np.nan)
@@ -233,63 +308,383 @@ for k, v in p.results[service_label].items():
         norm = mpl.colors.LogNorm(vmin=positive_values.min(), vmax=positive_values.max())
 
         fig, ax = plt.subplots(figsize=(15, 10))
-        gdf.plot(column='plot_value', cmap='OrRd', legend=False, norm=norm, ax=ax, missing_kwds={'color': '#f0f0f0'})
+        gdf.plot(
+            column='plot_value', cmap=map_cmap, legend=False, norm=norm,
+            ax=ax, missing_kwds={'color': missing_map_color},
+        )
         borders.plot(ax=ax, color='black', linewidth=0.5)
 
-        sm = plt.cm.ScalarMappable(cmap='OrRd', norm=norm)
+        sm = plt.cm.ScalarMappable(cmap=map_cmap, norm=norm)
         sm._A = []
         cbar = fig.colorbar(sm, ax=ax, orientation='vertical', fraction=0.03, pad=0.02)
-        cbar.set_label("Gross Economic Product (GEP) in Base Year")
+        cbar.set_label("Annual GEP value (2019 int$)")
         cbar.ax.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, _: f'{int(x):,}'))
 
-        ax.set_title('GEP by Country in Base Year')
+        ax.set_title('Coastal carbon retention value by EEZ, 2019')
         ax.set_axis_off()
-        plt.savefig(os.path.join(results_display_dir, 'gep_by_country_base_year_map.png'), bbox_inches='tight', dpi=300)
+        plt.savefig(os.path.join(figures_dir, 'gep_by_eez_base_year_map.png'), bbox_inches='tight', dpi=300)
         plt.close()
 
+# Load registered ISO-250 aggregation for country-or-territory Appendix table.
+country_df = p.gep_by_country_base_year.copy()
+country_df = country_df.rename(columns={
+    'iso_250_id': 'iso3_r250_id',
+    'iso_250': 'iso3_r250_label',
+    'iso_250_name': 'iso3_r250_name',
+})
+country_df['iso3_r250_id'] = pd.to_numeric(
+    country_df['iso3_r250_id'], errors='raise'
+).astype('int64')
+country_table_columns = [
+    'iso3_r250_id', 'iso3_r250_label', 'iso3_r250_name', value_col,
+]
+missing_country_table_columns = [
+    column for column in country_table_columns
+    if column not in country_df.columns
+]
+if missing_country_table_columns:
+    raise KeyError(
+        'Country or territory result missing required columns: '
+        f'{missing_country_table_columns}'
+    )
+country_boundaries_path = p.get_path(
+    'cartographic', 'ee', 'ee_r264_simplified30sec.gpkg'
+)
+country_correspondence_path = p.get_path(
+    'cartographic', 'ee', 'ee_r264_correspondence.csv'
+)
+if not os.path.exists(country_correspondence_path):
+    raise FileNotFoundError(
+        f'ISO-250 correspondence not found: {country_correspondence_path}'
+    )
+iso250_correspondence = pd.read_csv(
+    country_correspondence_path,
+    usecols=[
+        'ee_r264_label', 'iso3_r250_id', 'iso3_r250_label',
+        'iso3_r250_name', 'income_grp', 'region_un', 'continent',
+        'subregion',
+    ],
+)
+iso250_universe = iso250_correspondence.loc[
+    iso250_correspondence['ee_r264_label']
+    == iso250_correspondence['iso3_r250_label']
+].copy()
+iso250_universe['iso3_r250_id'] = pd.to_numeric(
+    iso250_universe['iso3_r250_id'], errors='raise'
+).astype('int64')
+iso250_universe = (
+    iso250_universe[
+        ['iso3_r250_id', 'iso3_r250_label', 'iso3_r250_name']
+    ]
+    .drop_duplicates('iso3_r250_id')
+    .sort_values('iso3_r250_id')
+    .reset_index(drop=True)
+)
+if len(iso250_universe) != 250:
+    raise ValueError(
+        'Expected 250 ISO-250 countries, found '
+        f'{len(iso250_universe)}'
+    )
+country_group_metadata = (
+    iso250_correspondence.loc[
+        iso250_correspondence['ee_r264_label']
+        == iso250_correspondence['iso3_r250_label'],
+        [
+            'iso3_r250_id', 'income_grp', 'region_un', 'continent',
+            'subregion',
+        ],
+    ]
+    .drop_duplicates('iso3_r250_id')
+    .reset_index(drop=True)
+)
+if len(country_group_metadata) != 250:
+    raise ValueError(
+        'Expected 250 ISO-250 country group records, found '
+        f'{len(country_group_metadata)}'
+    )
+country_table = iso250_universe.merge(
+    country_df[['iso3_r250_id', value_col]],
+    on='iso3_r250_id', how='left', validate='one_to_one',
+)
+country_table[value_col] = country_table[value_col].fillna(0)
+country_table_with_groups = country_table.merge(
+    country_group_metadata,
+    on='iso3_r250_id', how='left', validate='one_to_one',
+)
+p.gep_by_iso250_base_year_table = set_one_based_table_index(
+    country_table[
+        ['iso3_r250_label', 'iso3_r250_name', value_col]
+    ].rename(columns={
+        'iso3_r250_label': 'ISO3',
+        'iso3_r250_name': 'Country',
+        value_col: 'Value (2019 int$)',
+    })
+    .sort_values(['Value (2019 int$)', 'Country'], ascending=[False, True])
+    .reset_index(drop=True)
+)
+
+group_table_columns = {
+    'income_grp': 'Income group',
+    'region_un': 'UN region',
+    'continent': 'Continent',
+    'subregion': 'Subregion',
+}
+missing_group_table_columns = [
+    column for column in group_table_columns
+    if column not in country_table_with_groups.columns
+]
+if missing_group_table_columns:
+    raise KeyError(
+        'Country or territory result missing group columns: '
+        f'{missing_group_table_columns}'
+    )
+
+def grouped_country_gep(group_column, display_name):
+    table = (
+        country_table_with_groups.groupby(
+            group_column, as_index=False, dropna=False
+        )[value_col]
+        .sum()
+        .sort_values(group_column)
+        .reset_index(drop=True)
+    )
+    if table[group_column].isna().any():
+        raise ValueError(
+            f'Country or territory result has missing {display_name} labels.'
+        )
+    if not abs(
+        float(table[value_col].sum()) - float(country_table[value_col].sum())
+    ) <= 1e-6:
+        raise ValueError(
+            f'{display_name} aggregation does not reproduce country total.'
+        )
+    return set_one_based_table_index(
+        table.rename(columns={
+            group_column: display_name,
+            value_col: 'Value (2019 int$)',
+        })
+    )
+
+p.coastal_carbon_top_countries_table = set_one_based_table_index(
+    country_table.loc[
+        country_table[value_col] > 0,
+        ['iso3_r250_name', value_col],
+    ]
+    .sort_values(value_col, ascending=False)
+    .head(10)
+    .rename(columns={
+        'iso3_r250_name': 'Country or Territory',
+        value_col: 'Value (2019 int$)',
+    })
+    .reset_index(drop=True)
+)
+p.gep_by_income_grp_base_year_table = grouped_country_gep(
+    'income_grp', 'Income group'
+)
+p.gep_by_region_un_base_year_table = grouped_country_gep(
+    'region_un', 'UN region'
+)
+p.gep_by_continent_base_year_table = grouped_country_gep(
+    'continent', 'Continent'
+)
+p.gep_by_subregion_base_year_table = grouped_country_gep(
+    'subregion', 'Subregion'
+)
+
+if (
+    os.path.exists(country_boundaries_path)
+    and os.path.exists(country_correspondence_path)
+):
+    country_gdf = hb.read_vector(country_boundaries_path)
+    country_correspondence = pd.read_csv(
+        country_correspondence_path,
+        usecols=['ee_r264_id', 'iso3_r250_label'],
+    )
+    country_correspondence['ee_r264_id'] = pd.to_numeric(
+        country_correspondence['ee_r264_id'], errors='raise'
+    ).astype('int64')
+    if country_correspondence['ee_r264_id'].duplicated().any():
+        raise KeyError(
+            'Country correspondence has duplicate ee_r264_id values'
+        )
+    country_gdf['ee_r264_id'] = pd.to_numeric(
+        country_gdf['ee_r264_id'], errors='raise'
+    ).astype('int64')
+    country_gdf = country_gdf.merge(
+        country_correspondence,
+        on='ee_r264_id', how='left', validate='one_to_one',
+    )
+    if country_gdf['iso3_r250_label'].isna().any():
+        raise KeyError('Country boundary lacks an ISO-250 correspondence')
+    country_gdf = country_gdf.dissolve(
+        by='iso3_r250_label', as_index=False
+    )[['iso3_r250_label', 'geometry']]
+    country_gdf = country_gdf.merge(
+        country_df[['iso3_r250_label', value_col]],
+        on='iso3_r250_label', how='left', validate='one_to_one',
+    )
+    country_gdf[value_col] = country_gdf[value_col].fillna(0)
+    country_gdf['plot_value'] = country_gdf[value_col].where(
+        country_gdf[value_col] > 0, np.nan
+    )
+    country_borders = country_gdf.copy()
+    country_borders['geometry'] = country_borders['geometry'].boundary
+    country_positive_values = country_gdf.loc[
+        country_gdf[value_col] > 0, value_col
+    ]
+    country_norm = mpl.colors.LogNorm(
+        vmin=country_positive_values.min(), vmax=country_positive_values.max()
+    )
+
+    fig, ax = plt.subplots(figsize=(15, 10))
+    country_gdf.plot(
+        column='plot_value', cmap=map_cmap, legend=False, norm=country_norm,
+        ax=ax, missing_kwds={'color': missing_map_color},
+    )
+    country_borders.plot(ax=ax, color='black', linewidth=0.5)
+    sm = plt.cm.ScalarMappable(cmap=map_cmap, norm=country_norm)
+    sm._A = []
+    cbar = fig.colorbar(
+        sm, ax=ax, orientation='vertical', fraction=0.03, pad=0.02
+    )
+    cbar.set_label("Annual GEP value (2019 int$)")
+    cbar.ax.yaxis.set_major_formatter(
+        mpl.ticker.FuncFormatter(lambda x, _: f'{int(x):,}')
+    )
+    ax.set_title('Coastal carbon retention value by country or territory, 2019')
+    ax.set_axis_off()
+    plt.savefig(
+        os.path.join(figures_dir, 'gep_by_country_base_year_map.png'),
+        bbox_inches='tight', dpi=300,
+    )
+    plt.close()
+
 # --- Global distribution map of the three blue carbon ecosystems ---
-ecosystem_map_path = os.path.join(results_display_dir, 'blue_carbon_ecosystems_distribution.png')
+ecosystem_map_path = os.path.join(figures_dir, 'blue_carbon_ecosystems_distribution.png')
 import geopandas as gpd
 import matplotlib as mpl
+import numpy as np
+import rasterio
+import subprocess
+from rasterio.merge import merge
 
-world_bg = hb.read_vector(p.gdf_countries_vector_simplified_path)
-
-fig, ax = plt.subplots(figsize=(15, 7))
-world_bg.plot(ax=ax, color='#f3f3f3', edgecolor='#bdbdbd', linewidth=0.3)
+world_zones = hb.read_vector(p.gdf_eez_vector_path)
+zone_labels = world_zones['eemarine_r566_label'].astype(str)
+land_background = world_zones.loc[
+    ~zone_labels.str.endswith('_EEZ') & ~zone_labels.str.endswith('_HS')
+].copy()
 
 ecosystem_layers = [
-    ('Mangroves',   p.mangrove_vector_path, '#2ca02c'),
-    ('Salt marshes', p.salt_marsh_vector_path, '#d62728'),
-    ('Seagrasses',  p.seagrass_vector_path, '#1f77b4'),
+    ('a', 'Mangroves', p.mangrove_vector_path, '#009E73'),
+    ('b', 'Salt marshes', p.salt_marsh_vector_path, '#D55E00'),
+    ('c', 'Seagrasses', p.seagrass_raster_dir, '#0072B2'),
 ]
 
-legend_handles = []
-for label, vpath, color in ecosystem_layers:
+def rasterize_ecosystem_for_display(source_path, raster_path):
+    """Create or load a 0.05-degree display raster from an ecosystem source."""
+    if not os.path.exists(raster_path):
+        if os.path.isdir(source_path):
+            tile_paths = sorted(
+                path for path in os.listdir(source_path)
+                if path.lower().endswith(('.tif', '.tiff'))
+            )
+            tile_paths = [os.path.join(source_path, path) for path in tile_paths]
+            if not tile_paths:
+                raise FileNotFoundError(f'No raster tiles found: {source_path}')
+            display_array, display_transform = merge(
+                tile_paths,
+                bounds=(-180, -60, 180, 80),
+                res=(0.05, 0.05),
+                nodata=0,
+                dtype='uint8',
+                method='max',
+            )
+            display_array = display_array[0]
+            with rasterio.open(
+                raster_path, 'w', driver='GTiff', count=1, dtype='uint8',
+                width=display_array.shape[1], height=display_array.shape[0],
+                crs='EPSG:4326', transform=display_transform, nodata=0,
+                compress='deflate', tiled=True,
+            ) as dst:
+                dst.write(display_array, 1)
+        else:
+            subprocess.run([
+                '/opt/homebrew/bin/gdal_rasterize',
+                '-a_srs', 'EPSG:4326',
+                '-te', '-180', '-60', '180', '80',
+                '-tr', '0.05', '0.05',
+                '-ot', 'Byte',
+                '-init', '0',
+                '-burn', '1',
+                '-of', 'GTiff',
+                source_path,
+                raster_path,
+            ], check=True, env={
+                key: value for key, value in os.environ.items()
+                if key not in {'PROJ_LIB', 'PROJ_DATA', 'GDAL_DATA'}
+            })
+    with rasterio.open(raster_path) as src:
+        return src.read(1), src.bounds
+
+def aggregate_presence_for_display(array, factor=10):
+    """Aggregate 0.05-degree presence to 0.5-degree display cells."""
+    height, width = array.shape
+    height -= height % factor
+    width -= width % factor
+    return array[:height, :width].reshape(
+        height // factor, factor, width // factor, factor
+    ).max(axis=(1, 3))
+
+fig = plt.figure(figsize=(6.3, 9.0))
+grid = fig.add_gridspec(3, 1, hspace=0.18)
+axes = [fig.add_subplot(grid[row, 0]) for row in range(3)]
+fig.patch.set_facecolor('white')
+
+for ax, (panel, label, vpath, color) in zip(axes, ecosystem_layers):
     if not (vpath and os.path.exists(vpath)):
-        continue
-    gdf_eco = gpd.read_file(vpath, columns=['geometry'])
-    if gdf_eco.crs is None:
-        gdf_eco = gdf_eco.set_crs('EPSG:4326')
-    elif gdf_eco.crs.to_epsg() != 4326:
-        gdf_eco = gdf_eco.to_crs('EPSG:4326')
-    centroids = gdf_eco.geometry.representative_point()
-    ax.scatter(centroids.x, centroids.y, s=2, color=color, alpha=0.55, linewidth=0, label=label)
-    legend_handles.append(mpl.lines.Line2D([0], [0], marker='o', color='w',
-                                           markerfacecolor=color, markersize=8, label=label))
+        raise FileNotFoundError(f'Expected ecosystem source not found: {vpath}')
+    source_kind = 'raster' if os.path.isdir(vpath) else 'vector'
+    raster_path = os.path.join(
+        results_display_dir,
+        label.lower().replace(' ', '_') + f'_{source_kind}_display_005deg.tif',
+    )
+    display_array, bounds = rasterize_ecosystem_for_display(vpath, raster_path)
+    display_array = aggregate_presence_for_display(display_array)
+    masked_array = np.ma.masked_equal(display_array, 0)
+    ax.set_facecolor('#F7FAFC')
+    land_background.plot(
+        ax=ax, color='#E7ECEF', edgecolor='#AEB7C1', linewidth=0.18,
+    )
+    ax.imshow(
+        masked_array,
+        extent=[bounds.left, bounds.right, bounds.bottom, bounds.top],
+        origin='upper',
+        interpolation='nearest',
+        cmap=mpl.colors.ListedColormap([color]),
+        alpha=0.96,
+        zorder=3,
+    )
+    ax.set_xlim(-180, 180)
+    ax.set_ylim(-60, 80)
+    ax.set_aspect('equal')
+    ax.set_xticks([-120, -60, 0, 60, 120])
+    ax.set_yticks([-30, 0, 30, 60])
+    ax.grid(color='#D8DEE4', linewidth=0.35, alpha=0.8, zorder=0)
+    ax.tick_params(labelsize=7, length=2)
+    ax.set_title(
+        f'({panel}) {label}', loc='left', fontsize=11,
+        fontweight='bold', pad=7,
+    )
 
-ax.set_xlim(-180, 180)
-ax.set_ylim(-60, 80)
-ax.set_title('Global distribution of mangrove, salt marsh and seagrass ecosystems')
-ax.set_xlabel('Longitude')
-ax.set_ylabel('Latitude')
-if legend_handles:
-    ax.legend(handles=legend_handles, loc='lower left', frameon=True, fontsize=9)
+for ax in axes:
+    ax.set_ylabel('Latitude', fontsize=9)
+axes[2].set_xlabel('Longitude', fontsize=9)
+fig.subplots_adjust(left=0.09, right=0.98, top=0.98, bottom=0.04)
+fig.savefig(ecosystem_map_path, bbox_inches='tight', dpi=300, facecolor='white')
+plt.close(fig)
 
-plt.savefig(ecosystem_map_path, bbox_inches='tight', dpi=200)
-plt.close()
-
-eez_results = p.gep_by_country_base_year_r566[
-    p.gep_by_country_base_year_r566['eemarine_r566_label'].astype(str).str.endswith('_EEZ')
+eez_results = p.gep_by_eez_base_year.loc[
+    p.gep_by_eez_base_year['eemarine_r566_label'].astype(str).str.endswith('_EEZ')
 ].copy()
 
 ecosystem_value_cols = [
@@ -317,16 +712,19 @@ p.coastal_carbon_ecosystem_summary_table = pd.DataFrame({
     'Ecosystem': ecosystem_labels,
     'Area (Mha)': [eez_results[col].sum() / 1e6 for col in ecosystem_area_cols],
     'Stock (Pg C)': [eez_results[col].sum() / 1e9 for col in ecosystem_stock_cols],
-    'Value (bn 2019$)': [eez_results[col].sum() / 1e9 for col in ecosystem_value_cols],
+    'Value (bn 2019 int$)': [eez_results[col].sum() / 1e9 for col in ecosystem_value_cols],
 })
+p.coastal_carbon_ecosystem_summary_table = set_one_based_table_index(
+    p.coastal_carbon_ecosystem_summary_table
+)
 p.coastal_carbon_ecosystem_summary_table['Share of value (%)'] = (
-    p.coastal_carbon_ecosystem_summary_table['Value (bn 2019$)']
+    p.coastal_carbon_ecosystem_summary_table['Value (bn 2019 int$)']
     / (total_eez_value / 1e9) * 100
 )
 p.coastal_carbon_ecosystem_summary_table = p.coastal_carbon_ecosystem_summary_table.round({
     'Area (Mha)': 2,
     'Stock (Pg C)': 2,
-    'Value (bn 2019$)': 2,
+    'Value (bn 2019 int$)': 2,
     'Share of value (%)': 1,
 })
 
@@ -334,19 +732,19 @@ p.coastal_carbon_per_ha_diagnostics_table = pd.DataFrame({
     'Ecosystem': ecosystem_labels,
     'Area (Mha)': [eez_results[col].sum() / 1e6 for col in ecosystem_area_cols],
     'Stock (Pg C)': [eez_results[col].sum() / 1e9 for col in ecosystem_stock_cols],
-    'Value (bn 2019$)': [eez_results[col].sum() / 1e9 for col in ecosystem_value_cols],
+    'Value (bn 2019 int$)': [eez_results[col].sum() / 1e9 for col in ecosystem_value_cols],
 })
-p.coastal_carbon_per_ha_diagnostics_table['Stock density (ton C/ha)'] = (
+p.coastal_carbon_per_ha_diagnostics_table['Stock density (Mg C/ha)'] = (
     p.coastal_carbon_per_ha_diagnostics_table['Stock (Pg C)'] * 1e9
     / (p.coastal_carbon_per_ha_diagnostics_table['Area (Mha)'] * 1e6)
 )
-p.coastal_carbon_per_ha_diagnostics_table['Rental value ($/ha/yr)'] = (
-    p.coastal_carbon_per_ha_diagnostics_table['Value (bn 2019$)'] * 1e9
+p.coastal_carbon_per_ha_diagnostics_table['Rental value (2019 int$/ha/yr)'] = (
+    p.coastal_carbon_per_ha_diagnostics_table['Value (bn 2019 int$)'] * 1e9
     / (p.coastal_carbon_per_ha_diagnostics_table['Area (Mha)'] * 1e6)
 )
 p.coastal_carbon_per_ha_diagnostics_table['Share of value (%)'] = (
-    p.coastal_carbon_per_ha_diagnostics_table['Value (bn 2019$)']
-    / p.coastal_carbon_per_ha_diagnostics_table['Value (bn 2019$)'].sum()
+    p.coastal_carbon_per_ha_diagnostics_table['Value (bn 2019 int$)']
+    / p.coastal_carbon_per_ha_diagnostics_table['Value (bn 2019 int$)'].sum()
     * 100
 )
 p.coastal_carbon_per_ha_diagnostics_table = (
@@ -355,61 +753,77 @@ p.coastal_carbon_per_ha_diagnostics_table = (
             'Ecosystem',
             'Area (Mha)',
             'Stock (Pg C)',
-            'Value (bn 2019$)',
-            'Stock density (ton C/ha)',
-            'Rental value ($/ha/yr)',
+            'Value (bn 2019 int$)',
+            'Stock density (Mg C/ha)',
+            'Rental value (2019 int$/ha/yr)',
             'Share of value (%)',
         ]
     ]
     .round({
         'Area (Mha)': 2,
         'Stock (Pg C)': 2,
-        'Value (bn 2019$)': 2,
-        'Stock density (ton C/ha)': 1,
-        'Rental value ($/ha/yr)': 2,
+        'Value (bn 2019 int$)': 2,
+        'Stock density (Mg C/ha)': 1,
+        'Rental value (2019 int$/ha/yr)': 2,
         'Share of value (%)': 1,
     })
 )
 p.coastal_carbon_per_ha_diagnostics_table.columns = pd.MultiIndex.from_tuples([
     ('Ecosystem', ''),
-    ('Area', 'Mha'),
-    ('Stock', 'Pg C'),
-    ('Value', 'bn 2019$'),
-    ('Stock density', 'ton C/ha'),
-    ('Value density', '$/ha/yr'),
-    ('Value share', '%'),
+    ('Area', '(Mha)'),
+    ('Stock', '(Pg C)'),
+    ('Value', '(bn 2019 int$)'),
+    ('Stock density', '(Mg C/ha)'),
+    ('Value density', '(2019 int$/ha/yr)'),
+    ('Value share', '(%)'),
 ])
+p.coastal_carbon_per_ha_diagnostics_table = set_one_based_table_index(
+    p.coastal_carbon_per_ha_diagnostics_table
+)
 
-p.coastal_carbon_top_countries_table = (
-    p.gep_by_country_base_year
-    .loc[p.gep_by_country_base_year[value_col] > 0, ['iso3_r250_name', value_col]]
+p.coastal_carbon_top_eez_table = (
+    p.gep_by_eez_base_year
+    .loc[
+        p.gep_by_eez_base_year[value_col] > 0,
+        ['eemarine_r566_id', eez_name_col, value_col],
+    ]
     .sort_values(value_col, ascending=False)
     .head(10)
     .rename(columns={
-        'iso3_r250_name': 'Country',
-        value_col: 'Storage value (2019$)',
+        eez_name_col: 'EEZ',
+        value_col: 'Value (2019 int$)',
     })
+)
+p.coastal_carbon_top_eez_table = set_one_based_table_index(
+    p.coastal_carbon_top_eez_table
 )
 
 # --- Seagrass soil-carbon sensitivity analysis ---
-# Sensitivity to seagrass soil carbon: low, mid (baseline), high scenarios (20 cm depth)
+# Sensitivity to seagrass soil carbon: Krause et al. (2025) 30-cm IQR
+seagrass_soc_low, seagrass_soc_high = SEAGRASS_SOIL_C_MG_HA_30CM_IQR
 seagrass_soc_scenarios = {
-    'Low (11 ton C/ha)': 11,
-    'Mid (22 ton C/ha, baseline)': 22,
-    'High (60 ton C/ha)': 60,
+    f'Low ({seagrass_soc_low:g} Mg C/ha)': seagrass_soc_low,
+    f'Median ({SEAGRASS_SOIL_C_MG_HA_30CM:g} Mg C/ha, baseline)': SEAGRASS_SOIL_C_MG_HA_30CM,
+    f'High ({seagrass_soc_high:g} Mg C/ha)': seagrass_soc_high,
 }
 
-seagrass_baseline_biomass_pg = eez_results['seagrass_total_c_stock_mg'].sum() / 1e9 - 0.93  # Total stock minus soil contribution (0.93 Pg at 20 cm)
 seagrass_area_mha = eez_results['seagrass_area_ha'].sum() / 1e6
+seagrass_baseline_soil_pg = (
+    seagrass_area_mha * 1e6 * SEAGRASS_SOIL_C_MG_HA_30CM / 1e9
+)
+seagrass_baseline_biomass_pg = (
+    eez_results['seagrass_total_c_stock_mg'].sum() / 1e9
+    - seagrass_baseline_soil_pg
+)
 
 p.seagrass_soc_sensitivity_table = pd.DataFrame({
     'Seagrass SOC scenario': list(seagrass_soc_scenarios.keys()),
-    'Soil C density (ton C/ha)': list(seagrass_soc_scenarios.values()),
+    'Soil C density (Mg C/ha)': list(seagrass_soc_scenarios.values()),
 })
 
 # Calculate seagrass stock and value under each scenario
 p.seagrass_soc_sensitivity_table['Seagrass soil stock (Pg C)'] = (
-    p.seagrass_soc_sensitivity_table['Soil C density (ton C/ha)']
+    p.seagrass_soc_sensitivity_table['Soil C density (Mg C/ha)']
     * seagrass_area_mha * 1e6 / 1e9
 )
 p.seagrass_soc_sensitivity_table['Total seagrass stock (Pg C)'] = (
@@ -417,242 +831,384 @@ p.seagrass_soc_sensitivity_table['Total seagrass stock (Pg C)'] = (
     + seagrass_baseline_biomass_pg
 )
 
-# Calculate global totals for each scenario
+# Calculate account totals for each scenario
 mangrove_stock_pg = eez_results['mangrove_total_c_stock_mg'].sum() / 1e9
 salt_marsh_stock_pg = eez_results['salt_marsh_total_c_stock_mg'].sum() / 1e9
 
-p.seagrass_soc_sensitivity_table['Global coastal C stock (Pg C)'] = (
+p.seagrass_soc_sensitivity_table['Coastal C stock within EEZs (Pg C)'] = (
     mangrove_stock_pg + salt_marsh_stock_pg
     + p.seagrass_soc_sensitivity_table['Total seagrass stock (Pg C)']
 )
 
-baseline_rental_scc = 13.19  # 2019 dollars per tC
-p.seagrass_soc_sensitivity_table['Global GEP value (bn 2019$)'] = (
-    p.seagrass_soc_sensitivity_table['Global coastal C stock (Pg C)'] * 1e9
+baseline_rental_scc = 13.19  # 2019 int$ per tC
+p.seagrass_soc_sensitivity_table['GEP value within EEZs (bn 2019 int$)'] = (
+    p.seagrass_soc_sensitivity_table['Coastal C stock within EEZs (Pg C)'] * 1e9
     * baseline_rental_scc / 1e9
 )
 
 p.seagrass_soc_sensitivity_table = p.seagrass_soc_sensitivity_table.round({
-    'Soil C density (ton C/ha)': 0,
+    'Soil C density (Mg C/ha)': 0,
     'Seagrass soil stock (Pg C)': 2,
     'Total seagrass stock (Pg C)': 2,
-    'Global coastal C stock (Pg C)': 2,
-    'Global GEP value (bn 2019$)': 1,
+    'Coastal C stock within EEZs (Pg C)': 2,
+    'GEP value within EEZs (bn 2019 int$)': 1,
 })
 
 # Calculate percentage change from baseline
-baseline_value = p.seagrass_soc_sensitivity_table.loc[1, 'Global GEP value (bn 2019$)']
+baseline_value = p.seagrass_soc_sensitivity_table.loc[1, 'GEP value within EEZs (bn 2019 int$)']
 p.seagrass_soc_sensitivity_table['Change from baseline (%)'] = (
-    (p.seagrass_soc_sensitivity_table['Global GEP value (bn 2019$)'] - baseline_value)
+    (p.seagrass_soc_sensitivity_table['GEP value within EEZs (bn 2019 int$)'] - baseline_value)
     / baseline_value * 100
 ).round(1)
+p.seagrass_soc_sensitivity_table = set_one_based_table_index(
+    p.seagrass_soc_sensitivity_table
+)
+```
+
+```{=latex}
+\newpage
 ```
 
 # Introduction
 
-Mangroves, salt marshes and seagrass meadows store large amounts of organic carbon and provide an important blue carbon ecosystem (BCE) service for climate change mitigation [@mcleod2011; @howard2014; @ipcc2014; @macreadie2021] (@fig-ecosystems). This report estimates the country-level economic value of the carbon stock held in these three BCE types within the Gross Ecosystem Product (GEP) framework. We assign stocks to countries using each coastal country's marine Exclusive Economic Zone (EEZ), following the EEZ-based attribution used by Bertram et al. [@bertram2021], and value the standing stock with the rental social cost of carbon.
+Mangrove forests, salt marshes and seagrass meadows store organic carbon in biomass and soils. They contribute to coastal climate-regulation services while also supporting habitat and shoreline protection [@mcleod2011; @howard2014; @ipcc2014; @macreadie2021] (@fig-ecosystems). Differences in ecosystem extent and carbon density make these services unevenly distributed.
+
+Carbon retention is the primary component considered here. It is the continued storage of carbon already held in coastal ecosystem assets, with the opening carbon stock used as a proxy for the annual service flow. Carbon sequestration is a separate component of global climate regulation and is not included in this account [@un2021seea].
+
+We estimate 2019 GEP associated with coastal carbon retention. The estimate combines mapped biomass and top-30-cm soil carbon in mangrove, salt-marsh and seagrass habitats with an annual rental social cost of carbon. Within marine EEZs, modeled stocks total `{python} f"{total_eez_stock_pg:,.2f}"` Pg C and GEP totals \$`{python} f"{total_coastal_carbon_value/1e9:,.2f}"` billion per year in 2019 int\$. Results are reported by EEZ and as ISO-250 country or territory aggregates.
+
+The account does not cover the full SEEA EA carbon accounting boundary. It excludes carbon below 30 cm and does not measure annual carbon-stock change, including carbon sequestration and emissions from loss. Results also depend on mapped habitat extent, so carbon in unmapped habitats is outside the account.
+```{=latex}
+\newpage
+```
 
 ```{python}
 #| label: fig-ecosystems
-#| fig-cap: "Global distribution of mangrove, salt marsh and seagrass ecosystems"
-display(Image(ecosystem_map_path))
+#| fig-cap: "Mapped occurrence of mangroves, salt marshes and seagrasses."
+#| fig-pos: H
+display(Image(ecosystem_map_path, width=450))
 ```
 
-Notes: This figure uses Global Mangrove Watch v3 [@bunting2022], the GLC_FCS30D salt marsh layer [@zhang2024] and the UNEP-WCMC Global Distribution of Seagrasses v7.1 [@unepwcmc2021]. The three-ecosystem framing follows Macreadie et al. [@macreadie2021].
+Notes: Each panel shows mapped presence for one ecosystem. Land provides geographic reference, while EEZ boundaries are omitted to keep coastal pixels visible. We aggregate the 0.05° display grid to 0.5° for this figure only. Colors indicate presence, not carbon density, stock or value. EEZ polygons remain the accounting units. Ecosystem categories follow @macreadie2021.
 
 
-# Data and Methods
+# Data and methods
 
-The spatial domain is each coastal country's marine Exclusive Economic Zone (EEZ). We use the EEZ as the country-attribution unit for coastal carbon, following Bertram et al. [@bertram2021]. This domain captures the coastal-water envelope where mangroves, salt marshes and seagrasses occur. It also keeps the coastal-carbon account conceptually separate from the terrestrial carbon service reported in another section of the Global GEP account.
+Marine EEZ polygons define the units of observation and accounting, consistent with Bertram et al. [-@bertram2021]. Ecosystem pixels are assigned to EEZs before country or territory aggregation. Appendix combines completed EEZ results by ISO-250 identifier.
 
 ## Data
 
-Mangrove extent comes from the 2019 Global Mangrove Watch v3 vector product [@bunting2022], which maps mangrove forests globally at 30 m using ALOS PALSAR and Landsat observations. Salt marsh extent comes from a pre-processed vector layer extracted from the 2019 Zhang et al. GLC_FCS30D global land-cover product [@zhang2024]. Seagrass extent comes from the UNEP-WCMC Global Distribution of Seagrasses v7.1 polygon product [@unepwcmc2021], a 2021 compilation of 293,147 polygons based on field observations from the late nineteenth century to 2018. No wall-to-wall global seagrass map exists for 2019, so we use WCMC v7.1 as the best available spatial baseline and treat the temporal mismatch as a major uncertainty. Its area totals fall within the 160,000 to 267,000 km² global extent range synthesized by McKenzie et al. [@mckenzie2020], which is also the extent basis used by Gomis et al. [@gomis2025].
+We combine three extent products for 2019. Global Mangrove Watch v3 maps mangrove forests at 30 m from ALOS PALSAR and Landsat observations [@bunting2022]. Salt-marsh extent is a pre-processed vector extract from the Zhang et al. [-@zhang2024] GLC_FCS30D wetland product; it contains 1,409,847 polygons classified as land-cover code 186. GlobalSeagrass2019_2020 supplies binary presence rasters in EPSG:4326 at 10 m resolution. Seagrass pixels are assigned to EEZs by pixel center and weighted by geodesic pixel area.
 
-Mangrove soil organic carbon comes from the Sanderman et al. 30 m random-forest map for the top 20 cm of soil [@sanderman2018], scaled from the original 1 m product assuming a linear depth profile. We use the median-typology product for 2019 to 2020, reproject it once to the 10 arc-second grid using average resampling, and cache the result for later runs. Salt marsh soil carbon uses a latitude step function based on Maxwell et al. [@maxwell2024], scaled to 20 cm depth, with values rising from ~36 ton C/ha in the tropics to ~70 ton C/ha at high latitudes. Seagrass soil carbon uses the Fourqurean et al. [@fourqurean2012] global mean of 22 ton C/ha for the top 20 cm.
+Mangrove soil organic carbon comes from the 30-m random-forest map of Sanderman et al. [-@sanderman2018]. We scale its 1-m values linearly to 30 cm, use the 2019 to 2020 median typology, and resample once to a 10-arc-second grid. Salt-marsh soil carbon uses the Maxwell et al. [-@maxwell2024] raster when available and a latitude-step fallback otherwise; both are scaled to 30 cm. Seagrass soil carbon uses the 24.2 Mg C/ha global median from Krause et al. [-@krause2025], with 12.4 to 44.9 Mg C/ha as the sensitivity range.
 
-## Quantifying the blue carbon stock
+## Estimating quantity
 
-The country-level one-year storage value for 2019 has two steps. First, we estimate the standing organic carbon stock in each coastal country's EEZ. Second, we convert that stock into an annual monetary value for one year in 2019. For each ecosystem, carbon stock is the sum of above-ground biomass carbon, below-ground biomass carbon and soil organic carbon to 20 cm depth.
+Quantity ($Q$) is standing organic carbon stock within each EEZ: above-ground biomass carbon, below-ground biomass carbon and soil organic carbon. All soil estimates refer to the top 30 cm, measured from the soil surface. Values reported for deeper layers are scaled to this common depth; where a 30-cm estimate is available, it is used directly. Carbon below 30 cm is excluded from the account.
 
 ### Mangroves
 
-Above-ground biomass density uses the Hamilton and Friess [@hamilton2018] combined latitude regression, $AGB = \max(0,\, -6.4305\,|\text{lat}| + 271.747)$ in tons per hectare. This regression combines the earlier Twilley et al. [@twilley1992] and Saenger and Snedaker [@saenger1993] equations. We convert AGB to carbon using a factor of 0.48 [@hamilton2018].
+Mangrove above-ground biomass density follows the combined latitude regression of Hamilton and Friess [-@hamilton2018], $AGB = \max(0,\, -6.4305\,|\text{lat}| + 271.747)$ in metric tons of biomass per hectare. The regression combines the equations of Twilley et al. [-@twilley1992] and Saenger and Snedaker [-@saenger1993]. We convert biomass to carbon with a factor of 0.48 [@hamilton2018].
 
-Below-ground biomass is allocated from AGB using the IPCC Wetlands Supplement Table 4.6 climate-zone ratios [@ipcc2014]. Tropical wet pixels (`|lat| < 23.5°` and mean annual precipitation greater than 2,000 mm) use a BGB:AGB ratio of 0.49. Tropical dry pixels use 0.29, and subtropical pixels (`|lat| ≥ 23.5°`) use 0.96. If no precipitation raster is configured, all tropical pixels default to the wet-tropical ratio. This is reasonable for most global mangroves, but it can overestimate BGB along dry-tropical coasts such as Arabia and northern Australia. We convert BGB to carbon using a factor of 0.39 [@howard2014].
+Below-ground biomass follows the IPCC Wetlands Supplement climate-zone ratios [@ipcc2014, Table 4.6]. Tropical wet pixels (|lat| < 23.5° and mean annual precipitation above 2,000 mm) use a BGB:AGB ratio of 0.49; tropical dry pixels use 0.29; and pixels at absolute latitudes of at least 23.5° use 0.96. Without a precipitation raster, tropical pixels receive the wet-tropical ratio. This fallback can overstate below-ground biomass along dry tropical coasts, including Arabia and northern Australia. We convert below-ground biomass to carbon with a factor of 0.39 [@howard2014].
 
-Soil organic carbon is read directly from the Sanderman map at the pixel scale (scaled to 20 cm). If the Sanderman raster is not available locally, the pipeline uses a fallback latitude step function that decreases from 80 ton C/ha at the equator to 50 ton C/ha by 25° latitude. For example, a tropical wet equatorial pixel with Sanderman SOC = 80 ton C/ha (scaled from 1 m to 20 cm) has about 130 + 52 + 80 ≈ 262 ton C/ha total ecosystem carbon to 20 cm depth.
+The Sanderman map supplies pixel-level soil organic carbon, scaled to 30 cm. When the raster is unavailable, a latitude-step function scales 1-m source values by 0.3. An equatorial fallback value of 400 Mg C/ha at 1 m becomes 120 Mg C/ha at 30 cm before biomass carbon is added.
 
 ### Salt marshes
 
-Salt marsh above-ground biomass is set to a global median of 5 t/ha [@howard2014]. For tropical marshes (`|lat| < 25°`), we increase this value by 20 percent because warm, frequently flooded marshes tend to be more productive. We estimate below-ground biomass as 2.5 times above-ground biomass, which falls within the published 2:1 to 5:1 range. We convert biomass to carbon using factors of 0.45 for AGB and 0.41 for BGB [@howard2014].
+Salt-marsh above-ground biomass is set to the global median of 5 Mg/ha [@howard2014]. Tropical marshes (|lat| < 25°) receive a 20 percent increase. Below-ground biomass equals 2.5 times above-ground biomass, within the published 2:1 to 5:1 range. Carbon fractions are 0.45 for above-ground biomass and 0.41 for below-ground biomass [@howard2014].
 
-Salt marsh soil organic carbon uses a four-bin latitude step function based on Maxwell et al. [@maxwell2024], scaled to 20 cm: 36 ton C/ha in the tropics, 44 ton C/ha in the warm temperate zone, 50 ton C/ha in the cool temperate zone, and 70 ton C/ha in peat-rich boreal and arctic marshes. A native raster from that source is not yet wired into the pipeline, so this step function captures the broad latitude pattern but not the large within-zone variability in the source dataset.A representative salt marsh pixel at 30°N with median productivity and 44 ton C/ha soil carbon yields about 2.25 + 5.13 + 44 ≈ 51 ton C/ha total to 20 cm depth. Most salt marsh carbon is therefore stored in soil.
+Salt-marsh soil organic carbon uses the Maxwell et al. [-@maxwell2024] raster when configured and a latitude-step fallback otherwise. Both sources are scaled to 30 cm. At 30°N, median productivity and fallback soil carbon of 66 Mg C/ha imply total density of 73.4 Mg C/ha (2.25 + 5.13 + 66). Soil accounts for most of this stock.
 
 ### Seagrasses
 
-Seagrass biomass carbon densities are assigned by polygon using genus-specific means from Gomis, Strydom, Foster et al. [@gomis2025]. Total biomass carbon ranges from 9.78 ton C/ha for *Posidonia* to 0.19 ton C/ha for *Halophila*. Other persistent genera (*Phyllospadix*, *Enhalus*, *Cymodocea*, *Thalassia*, *Amphibolis*, *Thalassodendron*) use ~3.70 ton C/ha; opportunistic genera (*Zostera*, *Syringodium*, *Halodule*) use ~0.94 ton C/ha; and *Ruppia* uses 0.33 ton C/ha. Polygons without genus identification, about 78 percent of the WCMC dataset, receive the Gomis global mean of 1.55 ton C/ha. We split total biomass into 30 percent above-ground and 70 percent below-ground, reflecting the dominance of roots and rhizomes in seagrass biomass [@howard2014; @fourqurean2012]. Freshwater plant genera (*Trapa*, *Myriophyllum*, *Valisneria*, *Najas*, *Heteranthera*, *Stuckenia*, *Utricularia*) are set to zero before aggregation.
+Seagrass extent comes from the GlobalSeagrass2019_2020 raster [@mckenzie2020], which records binary presence but no taxonomic attributes. We assign each mapped hectare 1.55 Mg C/ha of biomass, with 30 percent above ground and 70 percent below ground [@howard2014; @fourqurean2012].
 
-Seagrass soil organic carbon is set to 22 ton C/ha for the top 20 cm, the direct Fourqurean et al. [@fourqurean2012] global mean. This value is applied uniformly to all polygons, so the current model does not capture spatial heterogeneity in seagrass soil carbon. Empirically, seagrass soil carbon varies substantially by genus and environmental setting: *Posidonia* meadows in Mediterranean anoxic basins can exceed 100 ton C/ha, while *Halophila* meadows in clear, high-energy settings may contain only 2.5 to 7.5 ton C/ha. The global mean of 22 ton C/ha is a reasonable central estimate but masks this variation. A conservative low-carbon scenario (11 ton C/ha) would reflect slower-growing, shorter-lived genera and shallow, well-oxygenated seagrass meadows; a high-carbon scenario (60 ton C/ha) would reflect peat-rich, long-lived meadows in low-energy lagoons and estuaries. We quantify the sensitivity of global value to this uncertainty in the Results section.
-
-
+Seagrass soil organic carbon is fixed at 24.2 Mg C/ha for the top 30 cm, the global median reported by Krause et al. [-@krause2025] from 2,171 cores, including modeled 30-cm stocks for shorter cores. The interquartile range of 12.4 to 44.9 Mg C/ha defines the sensitivity cases. A uniform value omits spatial heterogeneity, and the absence of genus or functional-group fields precludes Krause et al.'s taxon-specific Tier 2 estimates.
 
 
-## Pricing the carbon stock with the rental SCC
 
-We value the standing coastal carbon stock with the rental social cost of carbon (SCC) [@parisa2022; @groom2023; @venmans2025]. The rental SCC measures the avoided climate damage from keeping one unit of carbon out of the atmosphere for one additional year. Within the GEP framework, we estimate the annual rental value of standing-stock storage as
 
-$$
-\text{rental SCC}(t) = P_C(t) - P_C(t+1)\,e^{-r} = P_C(t) - P_C(t)\,e^{g}\,e^{-r} = P_C(t)\,\bigl(1 - e^{-x}\bigr),
-$$
+## Estimating price
 
-where $P_C(t)$ is the social cost of carbon in year $t$, $P_C(t+1)$ is the social cost of carbon in year $t+1$, $r$ is the discount rate, $g$ is the SCC growth rate, and $x = r - g$ is the net carbon discount rate. The rental SCC is the annual benefit of storing one metric ton of CO₂ for one year. The country-level value reported here is the one-year 2019 storage value:
+The rental social cost of carbon (SCC) prices one year of carbon retention [@parisa2022; @groom2023; @venmans2025]. The one-year rental rate is
 
 $$
-GEP_{\text{coastal carbon}} = C_{\text{total}} \times \text{rental SCC} \times 1.
+\text{One-year rental rate}
+= P_C(t) - P_C(t+1)e^{-r}
+= P_C(t) - P_C(t)e^{g}e^{-r}
+= P_C(t)\left(1-e^{-x}\right).
 $$
 
-The base year is 2019, so the one-year rental rate requires $P_C(2019)$ and $P_C(2020)$. The Greenhouse gas Impact Value Estimator (GIVE) model begins in 2020, so we approximate $P_C(2019)$ using $P_C(2020)$. GIVE is used because it underpins the updated U.S. EPA social cost of carbon and combines four damage channels: mortality, agriculture, energy and sea level rise [@rennert2022]. For the baseline rental calculation, we assume a constant real SCC over the one-year interval and set $g = 0$. Under this convention, the rental SCC is determined by the discount rate applied to the standing stock for one year, not by an assumed short-term SCC growth path.
+Here, $P_C(t)$ is the SCC in year $t$, $r$ is the discount rate, $g$ is SCC growth, and $x=r-g$ is the net carbon discount rate. The expression values one metric ton of CO2 retained for one year.
 
-We use a carbon price of \$678.33 per metric ton of carbon (tC). This equals the Rennert et al. [@rennert2022] mean SCC at a 2% discount rate, converted from CO₂ to carbon units (\$185.05/tCO₂ × 3.664 tCO₂/tC). The resulting annual rental rate is \$13.43 per tC in 2020 US dollars. We convert this to 2019 dollars using the World Bank GDP deflator for 2019 (1.85%), giving \$13.43 / 1.0185 ≈ \$13.19 per tC. The same rental price is applied to mangrove, salt marsh and seagrass stocks.
+The Greenhouse gas Impact Value Estimator (GIVE) begins in 2020, one year after the account's base year, so we use $P_C(2020)$ for $P_C(2019)$. GIVE underpins the updated U.S. EPA SCC and covers mortality, agriculture, energy and sea-level damages [@rennert2022]. The baseline sets real SCC growth to zero over this one-year interval, leaving the discount rate to determine the rental price.
 
-Across the four Ramsey discount rates considered here (1.5%, 2.0%, 2.5%, 3.0%), the inflation-adjusted rental SCC ranges from \$8.51 per tC at a 3.0% rate to \$16.50 per tC at a 1.5% rate. The 2.0% baseline is \$13.19 per tC. @tbl-rental-scc-discount reports these rental prices.
+All monetary values are reported in constant 2019 international dollars (2019 int\$). The SCC benchmark is quoted in 2020 U.S. dollars; we convert source values to 2019 int\$ with the GDP-deflator factor 1.0185:
 
-| Discount rate | Growth rate (carbon price) | Net discount rate (discount rate − growth rate) | SC-CO₂ (2020\$) | SCC (2020\$) | Rental SCC (2020\$) | Rental SCC (2019\$) |
-|---|---|---|---|---|---|---|
-| 0.015 | 0 | 0.015 | 308 | 1,129.33 | 16.81 | 16.50 |
-| **0.020** | **0** | **0.020** | **185** | **678.33** | **13.43** | **13.19** |
-| 0.025 | 0 | 0.025 | 118 | 432.67 | 10.68 | 10.49 |
-| 0.030 | 0 | 0.030 | 80 | 293.33 | 8.67 | 8.51 |
+$$
+V_{2019\ \text{int\$}}
+= \frac{V_{2020\ \text{USD}}}{1.0185}.
+$$
 
-: Rental social cost of carbon at alternative Ramsey discount rates. {#tbl-rental-scc-discount}
+One scalar SCC is applied to every EEZ, with no separate exchange-rate or PPP adjustment for countries or territories.
+
+At a 2 percent discount rate, our preferred rate, the mean SCC from Rennert et al. [-@rennert2022] is \$185.05 per tCO2, or \$678.33 per tC after multiplying by 3.664 tCO2/tC. The annual rental rate is \$13.43 per tC in 2020 U.S. dollars and \$13.19 per tC in 2019 int\$ after dividing by the 1.0185 GDP-deflator factor. This price applies to all ecosystems and EEZs.
+
+Across the five Ramsey discount rates in @tbl-rental-scc-discount, the rental SCC ranges from \$8.51 per tC at 3.0 percent to \$20.11 per tC at 1.0 percent. The 2.0 percent baseline is \$13.19 per tC in 2019 int\$.
+
+```{=latex}
+\Needspace{24\baselineskip}
+```
+
+| Discount rate (%) | SC-CO2 (2020\$/tCO2) | SCC (2020\$/ton C) | Rental SCC (2020\$/ton C/yr) | Rental SCC (2019 int\$/ton C/yr) |
+|---|---|---|---|---|
+| 1.0 | 561 | 2,058.14 | 20.48 | 20.11 |
+| 1.5 | 308 | 1,129.33 | 16.81 | 16.50 |
+| **2.0** | **185** | **678.33** | **13.43** | **13.19** |
+| 2.5 | 118 | 432.67 | 10.68 | 10.49 |
+| 3.0 | 80 | 293.33 | 8.67 | 8.51 |
+
+: Rental SCC by Ramsey discount rate. {#tbl-rental-scc-discount}
+
+## Attribution parameter
+
+We set $\lambda=1$ because the quantity model includes no explicit labor, capital, management or restoration input. The convention assigns the modeled climate-regulation service to coastal ecosystems; it does not imply that carbon stocks are independent of human influence. Restoration and other co-produced services require separate attribution rules [@kachler2023]. This treatment follows ecosystem accounting of global climate regulation [@un2021seea] and the nature's-contributions-to-people framework [@diaz2018].
+
+## Valuation
+
+Annual GEP for coastal carbon retention is
+
+$$
+\text{GEP}_{\text{coastal carbon}}
+= P \times Q \times \lambda
+= \text{Rental SCC} \times \text{Carbon storage} \times 1.
+$$
+
+Here, $P$ is annual rental SCC per metric ton of carbon in 2019 int\$, $Q$ is standing carbon stock within each marine EEZ, and $\lambda=1$ is the attribution parameter. Value changes one for one with either the rental price or carbon stock.
 
 # Results
 
-Coastal blue carbon storage generates approximately \$`{python} f"{total_coastal_carbon_value/1e9:,.2f}"` billion in one-year GEP value in 2019 dollars. The account covers `{python} f"{total_eez_area_mha:,.1f}"` million hectares of mapped mangrove, salt marsh and seagrass habitat inside national EEZs. These ecosystems store `{python} f"{total_eez_stock_pg:,.2f}"` Pg C, valued at the baseline rental SCC of \$13.19 per tC.
+Mapped coastal ecosystems within marine EEZs store `{python} f"{total_eez_stock_pg:,.2f}"` Pg C across `{python} f"{total_eez_area_mha:,.1f}"` million hectares. At the baseline rental SCC of \$13.19 per tC, their one-year retention value is \$`{python} f"{total_coastal_carbon_value/1e9:,.2f}"` billion in 2019 int\$.
 
-Mangroves dominate the global value because of their high per-hectare carbon density. Seagrass contributes substantially because of its large mapped extent, despite lower per-hectare stocks. Salt marshes contribute a mid-sized share, mainly from temperate and high-latitude coastlines.
+@tbl-coastal-carbon-per-ha-diagnostics separates carbon density from ecosystem extent. Mangroves have the highest stock and annual value per hectare. Seagrass supplies the largest share of total value because its mapped area is much larger, despite lower density.
 
-@tbl-coastal-carbon-per-ha-diagnostics shows the details. Mangroves have the highest carbon density and value density. Seagrass contributes strongly to the global total because its mapped area is large, despite lower per-hectare stocks.
+```{=latex}
+\Needspace{24\baselineskip}
+```
 
 ```{python}
 #| label: tbl-coastal-carbon-per-ha-diagnostics
-#| tbl-cap: "Per-hectare coastal carbon stock and annual rental value by ecosystem."
+#| tbl-cap: "Ecosystem area, carbon stock and one-year rental value within EEZ extent."
 #| tbl-colwidths: [14, 12, 12, 15, 17, 17, 13]
 #| tbl-pos: H
 display(p.coastal_carbon_per_ha_diagnostics_table)
 ```
 
-Because the one-year 2019 storage value scales linearly with the rental price, the global value is approximately \$`{python} f"{total_coastal_carbon_value/1e9*8.51/13.19:,.2f}"` billion at a 3.0% discount rate and \$`{python} f"{total_coastal_carbon_value/1e9*16.50/13.19:,.2f}"` billion at a 1.5% rate.
+Because rental price enters the valuation linearly, total account value falls to \$`{python} f"{total_coastal_carbon_value/1e9*8.51/13.19:,.2f}"` billion at a 3.0 percent discount rate and rises to \$`{python} f"{total_coastal_carbon_value/1e9*20.11/13.19:,.2f}"` billion at a 1.0 percent rate.
 
-The map below shows country-level storage value on a logarithmic colour scale. Countries with large mangrove forests and extensive seagrass beds rank highest. Full country rankings are in the Appendix.
+@fig-coastal-carbon-gep-eez maps annual retention value by EEZ on a logarithmic scale. The highest values occur in EEZs with extensive mangrove or seagrass habitat. Appendix 7 reports the ISO-250 country or territory aggregation.
 
 ```{python}
-#| label: fig-coastal-carbon-gep-country
-#| fig-cap: "Coastal carbon storage value by country in the base year."
-display(Image(os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_country_base_year_map.png')))
+#| label: fig-coastal-carbon-gep-eez
+#| fig-cap: "Annual coastal carbon retention value by EEZ, 2019."
+display(Image(os.path.join(figures_dir, 'gep_by_eez_base_year_map.png')))
 ```
 
-Notes: Country values are shown on a logarithmic colour scale. Countries with no positive mapped coastal carbon storage value are shown in grey.
+Notes: Color shows positive annual GEP value on a logarithmic scale. Grey denotes EEZs with zero mapped value.
 
 # Validation
 
-We validate the coastal-carbon results in two steps. First, we compare the monetary value of the global account with Bertram et al. [@bertram2021], the closest published global country-level economic assessment of blue carbon wealth. Second, we compare the physical carbon-stock totals with published ecosystem-specific estimates for mangroves, salt marshes and seagrasses.
+External comparisons use per-hectare densities aligned to 30 cm when source definitions allow. Published estimates of total extent and stock often cover larger spatial domains or deeper soils.
 
-Bertram et al. [@bertram2021] estimate global blue carbon wealth from annual carbon sequestration at US$190.7 ± 29.5 billion yr^-1^, using a global mean SCC of US$640.3 ± 4.93 tCO~2~^-1^. Our baseline estimate is US$`{python} f"{total_coastal_carbon_value/1e9:,.2f}"` billion yr^-1^ in 2019 dollars, using an SC-CO~2~ of US$185.05 tCO~2~^-1^ and an annual rental SCC of US$13.19 tC^-1^. Our value is lower for two reasons. Bertram et al. apply a higher full SCC to annual sequestration, while this study applies a rental SCC to standing carbon stock. The physical quantity also differs: annual sequestration in Bertram et al., versus stored carbon stock here.
+## Overall comparison
 
-We then compare physical stock estimates by ecosystem. Differences mainly reflect three choices: the extent layer, the 20 cm soil-depth convention, and the carbon-density product. The key density inputs are the Sanderman 2018 raster for mangrove SOC, latitude step functions for salt marsh SOC, and Fourqurean global mean for seagrass SOC.
+Bertram et al. [-@bertram2021] value annual carbon sequestration with a full SCC. This account values one year of retained stock with a rental SCC. Bertram et al. report US\$190.7 ± 29.5 billion yr^-1^ using a mean SCC of US\$640.3 ± 4.93 tCO~2~^-1^. Our baseline is \$`{python} f"{total_coastal_carbon_value/1e9:,.2f}"` billion yr^-1^ in 2019 int\$, based on an SC-CO~2~ of US\$185.05 tCO~2~^-1^ and a rental SCC of \$13.19 tC^-1^. These totals measure different stock-flow concepts and use different prices, spatial domains and currency years.
+
+Mapped mangroves cover `{python} f"{eez_results['mangrove_area_ha'].sum()/1e6:,.3f}"` Mha, or `{python} f"{eez_results['mangrove_area_ha'].sum()/13.66e6*100:,.1f}"` percent of the 13.66 Mha reported by @ju2025. This account uses top-30-cm soil, whereas Ju et al. use 1-m soil. The corresponding stock estimates are `{python} f"{eez_results['mangrove_total_c_stock_mg'].sum()/1e9:,.2f}"` Pg C and 5.72 Pg C, respectively.
 
 ## Mangrove
 
-The pipeline produces a global mangrove total of 5.52 Pg C over the GMW v3 2019 extent (~14.7 Mha), decomposed in @tbl-validate-mangrove.
+Within EEZ extent, mapped mangroves cover `{python} f"{eez_results['mangrove_area_ha'].sum()/1e6:,.3f}"` Mha and store `{python} f"{eez_results['mangrove_total_c_stock_mg'].sum()/1e9:,.2f}"` Pg C on a top-30-cm basis. @tbl-validate-mangrove compares this estimate with published mangrove benchmarks.
 
-| Component | This study (Pg C) | Published (Pg C) | Source |
+```{=latex}
+\Needspace{18\baselineskip}
+```
+
+| Metric | Ecosystem within EEZ extent (30 cm) | External benchmark | Source |
 |---|---|---|---|
-| Above-ground biomass C | 2.81 | 1.5 – 3.0 | Hamilton & Friess [@hamilton2018]; Hutchison [@hutchison2014]; Simard [@simard2019] |
-| Below-ground biomass C | 1.15 | 0.7 – 1.5 | IPCC Wetlands Supplement ratios [@ipcc2014] |
-| Soil organic C, top 20 cm | 1.56 | 1.28 | Sanderman [@sanderman2018], scaled to 20 cm |
-| Total ecosystem C | 5.52 | 5.72 ± 0.10 (2020, 13.6 Mha, full depth) | Ju [@ju2025] |
+| Mapped extent | `{python} f"{eez_results['mangrove_area_ha'].sum()/1e6:,.3f}"` Mha | 13.66 Mha, global extent | @ju2025 |
+| Total carbon stock | `{python} f"{eez_results['mangrove_total_c_stock_mg'].sum()/1e9:,.3f}"` Pg C | 5.72 ± 0.10 Pg C, 1-m soil and global extent | @ju2025 |
+| Mean total density | `{python} f"{eez_results['mangrove_total_c_stock_mg'].sum()/eez_results['mangrove_area_ha'].sum():,.1f}"` Mg C/ha | 225.0 Mg C/ha, Ju-derived 30-cm-aligned comparator | @ju2025 |
 
-: Global mangrove carbon stock, this study vs published estimates. {#tbl-validate-mangrove}
+: Mangrove benchmarks by spatial coverage and soil depth. {#tbl-validate-mangrove}
 
-Our mangrove SOC total (1.56 Pg C) is about 22 percent above the Sanderman et al. 20 cm figure of 1.28 Pg C (6.4 Pg C at 1 m scaled by 0.2) [@sanderman2018]. The main reason is extent: all-touched rasterisation of GMW v3 onto the 10 arc-second grid retains thin coastal fringes that are not fully captured in the original 30 m Sanderman product. Our above-ground biomass total (2.81 Pg C) sits at the upper end of the published range and is consistent with applying the Hamilton and Friess latitude regression [@hamilton2018] over the broader GMW v3 extent. Our total (5.52 Pg C) is close to the Ju et al. [@ju2025] standing-stock estimate of 5.72 Pg C for 2020, reflecting the larger GMW v3 extent partially offset by our 20 cm soil depth convention.
+Mean mangrove density is `{python} f"{eez_results['mangrove_total_c_stock_mg'].sum()/eez_results['mangrove_area_ha'].sum():,.1f}"` Mg C/ha, compared with the Ju-derived 30-cm benchmark of 225.0 Mg C/ha. Differences in fractional polygon coverage, grid alignment and biomass assumptions may explain the remaining gap.
 
 ## Salt marsh
 
-The pipeline produces a global salt marsh total of 0.90 Pg C over the GLC_FCS30D 2019 extent, decomposed in @tbl-validate-saltmarsh.
+Within EEZ extent, mapped salt marsh covers `{python} f"{eez_results['salt_marsh_area_ha'].sum()/1e6:,.3f}"` Mha and stores `{python} f"{eez_results['salt_marsh_total_c_stock_mg'].sum()/1e9:,.3f}"` Pg C on a top-30-cm basis. @tbl-validate-saltmarsh reports the published benchmarks.
 
-| Component | This study (Pg C) | Published (Pg C) | Source |
+```{=latex}
+\Needspace{18\baselineskip}
+```
+
+| Metric | Ecosystem within EEZ extent (30 cm) | External benchmark | Source |
 |---|---|---|---|
-| Above-ground biomass C | 0.038 | 0.03 – 0.05 | Chmura [@chmura2003] |
-| Below-ground biomass C | 0.086 | 0.07 – 0.15 | Howard manual ratios [@howard2014] |
-| Soil organic C, top 20 cm | 0.78 | 0.28–0.42; 0.08 (McLeod 2011) | Maxwell [@maxwell2024]; McLeod [@mcleod2011] |
-| Total ecosystem C | 0.90 | 1.5 – 2.1 (full depth) | Maxwell [@maxwell2024] |
+| Mapped extent | `{python} f"{eez_results['salt_marsh_area_ha'].sum()/1e6:,.3f}"` Mha | Published estimates use different spatial coverage | @zhang2024 |
+| Total carbon stock | `{python} f"{eez_results['salt_marsh_total_c_stock_mg'].sum()/1e9:,.3f}"` Pg C | 1.44 Pg C, 1-m tidal-marsh soil | @maxwell2024 |
+| Mean soil density, top 30 cm | `{python} f"{eez_results['salt_marsh_soil_c_total_mg'].sum()/eez_results['salt_marsh_area_ha'].sum():,.2f}"` Mg C/ha | 83.1 Mg C/ha, aligned to 30 cm | @maxwell2024 |
 
-: Global salt marsh carbon stock, this study vs published estimates. {#tbl-validate-saltmarsh}
+: Salt-marsh benchmarks by spatial coverage and soil depth. {#tbl-validate-saltmarsh}
 
-Our salt marsh SOC total (0.78 Pg C) is about twice the Maxwell et al. [@maxwell2024] global estimate of 0.28 to 0.42 Pg C for top 20 cm. The main driver is the latitude step function, which assigns 36 to 70 ton C/ha (20 cm) across latitude bands. Maxwell et al. report a global area-weighted mean of ~225 ton C/ha (1 m equivalent), which scales to ~45 ton C/ha at 20 cm depth. Replacing the step function with the native raster from that source is the most important remaining improvement for salt marshes.
+Estimated salt-marsh soil density is `{python} f"{eez_results['salt_marsh_soil_c_total_mg'].sum()/eez_results['salt_marsh_area_ha'].sum():,.2f}"` Mg C/ha, compared with Maxwell's 30-cm benchmark of 83.1 Mg C/ha.
 
 ## Seagrass
 
-The pipeline produces a global seagrass total of 1.08 Pg C over the WCMC v7.1 extent (~16 – 27 Mha, McKenzie 2020 confidence range), decomposed in @tbl-validate-seagrass.
+Within EEZ extent, mapped seagrass covers `{python} f"{seagrass_area_mha:,.3f}"` Mha and stores `{python} f"{eez_results['seagrass_total_c_stock_mg'].sum()/1e9:,.3f}"` Pg C on a top-30-cm basis. Soil carbon uses the Krause median directly. @tbl-validate-seagrass reports density and total-stock benchmarks.
 
-| Component | This study (Pg C) | Published (Pg C) | Source |
+```{=latex}
+\Needspace{18\baselineskip}
+```
+
+| Metric | Ecosystem within EEZ extent (30 cm) | External benchmark | Source |
 |---|---|---|---|
-| Above-ground biomass C | 0.046 | 0.007 – 0.012 | Gomis [@gomis2025] |
-| Below-ground biomass C | 0.107 | 0.017 – 0.028 | Gomis [@gomis2025] |
-| Total biomass C | 0.153 | 0.024 – 0.040 | Gomis [@gomis2025] |
-| Soil organic C, top 20 cm | 0.93 | 0.84–1.68 | Fourqurean [@fourqurean2012]; Macreadie [@macreadie2021] |
-| Total ecosystem C | 1.08 | 4.3 – 8.4 (full depth) | Fourqurean [@fourqurean2012] |
+| Mapped extent | `{python} f"{seagrass_area_mha:,.3f}"` Mha | Published estimates use different spatial coverage | @krause2025 |
+| Mean biomass density | `{python} f"{(eez_results['seagrass_agb_c_total_mg'].sum()+eez_results['seagrass_bgb_c_total_mg'].sum())/eez_results['seagrass_area_ha'].sum():,.2f}"` Mg C/ha | 1.50 Mg C/ha | @gomis2025 |
+| Mean soil density, top 30 cm | `{python} f"{eez_results['seagrass_soil_c_total_mg'].sum()/eez_results['seagrass_area_ha'].sum():,.1f}"` Mg C/ha | 24.2 (12.4 to 44.9) Mg C/ha | @krause2025 |
+| Total ecosystem stock | `{python} f"{eez_results['seagrass_total_c_stock_mg'].sum()/1e9:,.3f}"` Pg C | 4.3 to 8.4 Pg C, full soil depth | @fourqurean2012 |
 
-: Global seagrass carbon stock, this study vs published estimates. {#tbl-validate-seagrass}
+: Seagrass benchmarks by spatial coverage and soil depth. {#tbl-validate-seagrass}
 
-Our seagrass biomass-only total is about four to six times the Gomis et al. 2025 range of 0.024 to 0.040 Pg C [@gomis2025]. This happens because about 78 percent of WCMC polygons lack genus information and receive the Gomis global mean of 1.55 ton C/ha. That value is conservative for individual stocks but generous when applied across the full WCMC extent rather than the McKenzie high-confidence subset. The WCMC v7.1 extent of ~27 Mha is also at the upper end of the published range. Our soil total (0.93 Pg C) uses the Fourqurean et al. 2012 global mean of 22 ton C/ha for the top 20 cm, which is conservative relative to the Fourqurean full-ecosystem estimate of 4.3 to 8.4 Pg C because we apply only the soil component and use a subset of the global extent.
+Seagrass biomass density is 1.55 Mg C/ha, compared with 1.50 Mg C/ha in Gomis et al. We assign the Krause median of 24.2 Mg C/ha to every seagrass pixel. GlobalSeagrass2019_2020 lacks genus and functional-group fields, so the account cannot assign taxon-specific densities.
 
 # Conclusion
 
-This report estimates the one-year 2019 GEP value of standing coastal blue carbon stocks across national EEZs. It combines recent extent and density products for mangroves, salt marshes and seagrasses with the rental social cost of carbon at a 2 percent Ramsey discount rate. The approach extends EEZ-based country attribution from annual sequestration flows [@bertram2021] to standing-stock storage.
+Mapped mangroves, salt marshes and seagrasses within marine EEZs store `{python} f"{total_eez_stock_pg:,.2f}"` Pg C and generate \$`{python} f"{total_coastal_carbon_value/1e9:,.2f}"` billion in one-year retention value at the baseline rental SCC. Mangroves yield the highest value per hectare, while seagrass contributes the largest share through its mapped extent.
+
+The estimates refer to mapped habitat and top-30-cm soil carbon under a common rental SCC. Applying the rental SCC converts standing stocks into annual retention values without counting the full stock as current sequestration.
 
 # References
 
 ::: {#refs}
 :::
 
+```{=latex}
+\clearpage
+```
+
 # Appendix
 
-## Top countries
+## 7.1 Top countries and territories {.unnumbered .unlisted}
 
 ```{python}
 display(p.coastal_carbon_top_countries_table)
 ```
 
-## Coastal Carbon GEP by income group
+## 7.2 Coastal Carbon GEP by income group {.unnumbered .unlisted}
 
 ```{python}
 display(p.gep_by_income_grp_base_year_table)
 ```
 
-## Coastal Carbon GEP by UN region
+## 7.3 Coastal Carbon GEP by UN region {.unnumbered .unlisted}
 
 ```{python}
 display(p.gep_by_region_un_base_year_table)
 ```
 
-## Coastal Carbon GEP by continent
+```{=latex}
+\Needspace{16\baselineskip}
+```
+
+## 7.4 Coastal Carbon GEP by continent {.unnumbered .unlisted}
 
 ```{python}
 display(p.gep_by_continent_base_year_table)
 ```
 
-## Coastal Carbon GEP by subregion
+```{=latex}
+\Needspace{34\baselineskip}
+```
+
+## 7.5 Coastal Carbon GEP by subregion {.unnumbered .unlisted}
 
 ```{python}
 display(p.gep_by_subregion_base_year_table)
 ```
 
+```{=latex}
+\clearpage
+```
 
-## Coastal Carbon GEP by Country in Base Year
+## 7.6 Coastal Carbon GEP by Country in Base Year {.unnumbered .unlisted}
+
+::: {.content-visible when-format="pdf"}
 
 ```{python}
-display(p.gep_by_country_base_year_table)
+def escape_latex_cell(value):
+    replacements = {
+        '\\': r'\textbackslash{}',
+        '&': r'\&',
+        '%': r'\%',
+        '$': r'\$',
+        '#': r'\#',
+        '_': r'\_',
+        '{': r'\{',
+        '}': r'\}',
+        '~': r'\textasciitilde{}',
+        '^': r'\textasciicircum{}',
+    }
+    return ''.join(replacements.get(character, character) for character in str(value))
+
+
+appendix_tables = []
+rows_per_page = 45
+for start in range(0, len(p.gep_by_iso250_base_year_table), rows_per_page):
+    page_rows = []
+    table_page = p.gep_by_iso250_base_year_table.iloc[
+        start:start + rows_per_page
+    ]
+    for row_number, row in table_page.iterrows():
+        page_rows.append(
+            f"{row_number} & {escape_latex_cell(row['ISO3'])} & "
+            f"{escape_latex_cell(row['Country'])} & "
+            f"{row['Value (2019 int$)']:,.2f} \\\\"
+        )
+    appendix_tables.append(
+        r"""
+\begingroup
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{center}
+\begin{tabular}{@{}r l p{0.50\textwidth} r@{}}
+\hline
+ & ISO3 & Country or Territory & \multicolumn{1}{r}{Value (2019 int\$)} \\
+\hline
+"""
+        + '\n'.join(page_rows)
+        + r"""
+\\
+\hline
+\end{tabular}
+\end{center}
+\endgroup
+"""
+    )
+
+appendix_latex = (
+    r'\par\vspace{1.5\baselineskip}'
+    + '\n\\newpage\n'.join(appendix_tables)
+)
+display(Latex(appendix_latex))
 ```
+
+:::
+
+::: {.content-visible unless-format="pdf"}
+
+```{python}
+display(p.gep_by_iso250_base_year_table)
+```
+
+:::
