@@ -3,7 +3,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import logging
+from decimal import Decimal
 from datetime import datetime, timezone
 import urllib.request
 import zipfile
@@ -15,6 +17,25 @@ WORLD_BANK_CSV_URL = (
     "https://api.worldbank.org/v2/en/indicator/{indicator_code}"
     "?downloadformat=csv"
 )
+
+
+def results_use_plain_decimals(paths):
+    """Rebuild older CSVs if any numeric field still uses an exponent."""
+    exponent = re.compile(rb'(?:^|,)"?[+-]?[0-9]+(?:[.][0-9]*)?[Ee][+-]?[0-9]+"?(?=,|\r?$)', re.MULTILINE)
+    for path in paths:
+        with open(path, "rb") as source:
+            if exponent.search(source.read()):
+                return False
+    return True
+
+
+def write_results_csv(df, path, **options):
+    """Expand exponents without rounding small rents or changing missing cells."""
+    df.to_csv(
+        path, index=False, na_rep="", encoding="utf-8",
+        float_format=lambda value: format(Decimal(str(value)), "f"),
+        **options,
+    )
 
 
 def _validate_wdi_csv(csv_bytes, indicator_code, years_to_validate):

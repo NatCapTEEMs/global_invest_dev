@@ -110,6 +110,7 @@ def gep_calculation(p):
         hb.path_all_exist(list(service_results.values()))
         and _cached_outputs_are_usd(service_results['gep_by_country_base_year'])
         and not getattr(p, 'world_bank_inputs_downloaded', False)
+        and extractive_materials_provision_functions.results_use_plain_decimals(service_results.values())
     ):
         hb.log("All results already exist. Skipping GEP calculation for extractive materials provision.")
     else:
@@ -194,10 +195,11 @@ def gep_calculation(p):
 
         
         # Write to CSVs
-        hb.df_write(df_gep_by_country_year_mineral, p.results['extractive_materials_provision']['gep_by_country_year_mineral'])
-        hb.df_write(df_gep_by_country_year, p.results['extractive_materials_provision']['gep_by_country_year'])
-        hb.df_write(df_gep_by_country_base_year, p.results['extractive_materials_provision']['gep_by_country_base_year'])   
-        hb.df_write(df_gep_by_year, p.results['extractive_materials_provision']['gep_by_year'], handle_quotes='all')
+        write_csv = extractive_materials_provision_functions.write_results_csv
+        write_csv(df_gep_by_country_year_mineral, service_results['gep_by_country_year_mineral'])
+        write_csv(df_gep_by_country_year, service_results['gep_by_country_year'])
+        write_csv(df_gep_by_country_base_year, service_results['gep_by_country_base_year'])
+        write_csv(df_gep_by_year, service_results['gep_by_year'], quoting=csv.QUOTE_ALL)
         hb.df_write(df_gep_by_year, hb.replace_ext(p.results['extractive_materials_provision']['gep_by_year'], 'xlsx'), handle_quotes='all')
 
 

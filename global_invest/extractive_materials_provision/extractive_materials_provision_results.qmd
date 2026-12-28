@@ -115,6 +115,7 @@ import pandas as pd
 import os
 import hazelbean as hb
 from global_invest.extractive_materials_provision import extractive_materials_provision_functions
+from global_invest.extractive_materials_provision.extractive_materials_provision_functions import write_results_csv
 
 
 pd.set_option('display.float_format', '{:,.2f}'.format)
@@ -185,21 +186,11 @@ for k, v in p.results[service_label].items():
             # p.gep_by_subregion_base_year_table = p.gep_by_country_base_year_table[['subregion', 'extractive_materials_provision_gep']]
         
         # Save each plot table as a CSV in the current directory
-        p.gep_by_country_base_year_table.to_csv(
-            os.path.join(
-                p.intermediate_dir,
-                service_label,
-                'gep_result',
-                'gep_by_country_base_year_table.csv',
-            ),
-            index=False,
-            encoding='utf-8',
-            na_rep='',
-        )
-        hb.df_write(p.gep_by_income_grp_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_income_grp_base_year_table.csv'))
-        hb.df_write(p.gep_by_region_un_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_region_un_base_year_table.csv'))
-        hb.df_write(p.gep_by_continent_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_continent_base_year_table.csv'))
-        hb.df_write(p.gep_by_subregion_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_subregion_base_year_table.csv'))
+        write_results_csv(p.gep_by_country_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_country_base_year_table.csv'))
+        write_results_csv(p.gep_by_income_grp_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_income_grp_base_year_table.csv'))
+        write_results_csv(p.gep_by_region_un_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_region_un_base_year_table.csv'))
+        write_results_csv(p.gep_by_continent_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_continent_base_year_table.csv'))
+        write_results_csv(p.gep_by_subregion_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_subregion_base_year_table.csv'))
 
         # Using the gpkg in gep_calculation, plot the GEP by country on a map
 
@@ -259,7 +250,7 @@ for k, v in p.results[service_label].items():
             (p.gep_by_year_table['year'] >= 2000)
             & (p.gep_by_year_table['Value'] > 0)
         ]
-        hb.df_write(p.gep_by_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_year_table.csv'))
+        write_results_csv(p.gep_by_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_year_table.csv'))
 
         # Also make a basic line graph as a png
         plt.figure(figsize=(10, 6))
