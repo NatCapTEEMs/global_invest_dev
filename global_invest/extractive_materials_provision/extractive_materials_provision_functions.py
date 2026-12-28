@@ -9,9 +9,6 @@ import urllib.request
 import zipfile
 
 import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import hazelbean as hb
 
 
 WORLD_BANK_CSV_URL = (
@@ -201,30 +198,23 @@ def get_us_deflator_factors(df_deflator: pd.DataFrame, base_year: int):
 
 
 def calculate_mineral_gep_2019_usd(df: pd.DataFrame):
-    """Mineral rents times current USD GDP, rebased by US deflator, times 0.49."""
+    """Convert the full mineral rent share of GDP to constant USD."""
     for column in ("mineral_rent_percent", "GDP_current_USD", "us_deflator_factor"):
         df[column] = pd.to_numeric(df[column], errors="coerce")
     if (df["GDP_current_USD"].dropna() < 0).any():
         raise ValueError("GDP_current_USD cannot be negative.")
     if (df["us_deflator_factor"].dropna() <= 0).any():
         raise ValueError("US deflator factors must be positive.")
-    return (
+    values = (
         df["mineral_rent_percent"] / 100
         * df["GDP_current_USD"]
         * df["us_deflator_factor"]
-        * 0.49
     )
 
-def group_countries(df: pd.DataFrame):
-    """
-    Aggregate total GEP across all countries by year.
-    """
-    df_gep_by_year = hb.df_groupby(df, groupby_cols='year', agg_cols="Value", preserve='keep_all_valid')
+    # A reported zero needs no currency conversion. Missing rents stay missing.
+    return values.mask(df["mineral_rent_percent"].eq(0).fillna(False), 0.0)
 
-    
-    # START HERE: df_gep_by_year = hb.df_groupby(df, groupby_cols='iso3_r250_label', agg_dict={"Value": "sum"}). This line causes a really wrongly formatted DataFrame.
-    df_gep_by_year.set_index("year", inplace=False)
-    # df_gep_by_year.rename(columns={"gep": "total_gep"}, inplace=True)
-    df_gep_by_year.sort_values("year", inplace=True)
-    logging.info(f"Grouped total by year ({df_gep_by_year.shape[0]} rows).")
-    return df_gep_by_year
+
+def group_countries(df: pd.DataFrame):
+    """Leave annual totals missing when no country has an observed value."""
+    return df.groupby("year", as_index=False)["Value"].sum(min_count=1)

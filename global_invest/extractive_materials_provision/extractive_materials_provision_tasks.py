@@ -80,12 +80,17 @@ def gep_preprocess(p):
     pass # NYI
 
 def _cached_outputs_are_usd(country_output_path):
-    """Avoid reusing previously generated PPP-adjusted outputs."""
+    """Reject cached PPP or scaled mineral rent estimates."""
     try:
-        cached = pd.read_csv(country_output_path, nrows=1)
-    except (OSError, ValueError, pd.errors.EmptyDataError):
+        cached = pd.read_csv(country_output_path)
+        expected = extractive_materials_provision_functions.calculate_mineral_gep_2019_usd(cached)
+        pd.testing.assert_series_equal(
+            cached["extractive_materials_provision_gep"], expected,
+            check_names=False, check_dtype=False, check_exact=False, rtol=1e-9, atol=0,
+        )
+    except (OSError, ValueError, KeyError, AssertionError):
         return False
-    return {"GDP_current_USD", "us_deflator_factor"}.issubset(cached.columns)
+    return expected.gt(0).any()
 
 
 def gep_calculation(p):
@@ -201,7 +206,7 @@ def gep_calculation(p):
         gdf_gep_by_country_base_year.to_file(p.results['extractive_materials_provision']['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
 
         # Then sum the values across all countries. 
-        value_gep_base_year = df_gep_by_country_base_year['extractive_materials_provision_gep'].sum()
+        value_gep_base_year = df_gep_by_country_base_year['extractive_materials_provision_gep'].sum(min_count=1)
         
         hb.log(f"Total GEP value for {p.base_year} USD: {value_gep_base_year}")
         

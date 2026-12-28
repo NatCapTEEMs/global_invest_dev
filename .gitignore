@@ -204,3 +204,8 @@ global_invest/coastal_carbon/coastal_carbon_results.pdf
 global_invest/coastal_carbon/coastal_carbon_results.docx
 global_invest/coastal_carbon/coastal_carbon_results.pdf
 global_invest/coastal_carbon/_quarto.yml
+/.statamcp
+global_invest/coastal_carbon/.statamcp/debug/traces.jsonl
+global_invest/terrestrial_carbon/carbon_zones_id0_distribution.png
+global_invest/coastal_carbon/references.bib
+global_invest/coastal_carbon/coastal_carbon_results.qmd

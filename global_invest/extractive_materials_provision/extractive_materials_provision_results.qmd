@@ -27,7 +27,7 @@ format:
 # - For country c and year t, calculation is:
 #   GEP[c,t] = mineral_rent_percent[c,t] / 100
 #              * GDP_current_USD[c,t]
-#              * US_GDP_deflator[p.base_year] / US_GDP_deflator[t] * 0.49
+#              * US_GDP_deflator[p.base_year] / US_GDP_deflator[t]
 # - Output is constant p.base_year USD; p.base_year is set above.
 -->
 
@@ -40,29 +40,19 @@ Minerals contribute to nearly every aspect of modern economies, from industry to
 
 ## 2. Methods
 
-This section provides the methodology for computing nature's contribution to the value of mining production.
+We attribute the full value of mineral rents to nature. For country $i$ in year $t$, we use the World Bank mineral rent percentage $r_{it}$ (NY.GDP.MINR.RT.ZS), GDP in current US dollars (NY.GDP.MKTP.CD), and the US GDP deflator $D_t$ (NY.GDP.DEFL.ZS).
 
 $$
-\mathrm{GEP}_{\mathrm{mining}} = \lambda\theta
+\mathrm{GEP}_{it}^{2019\,\mathrm{USD}}
+= \frac{r_{it}}{100} \times \mathrm{GDP}_{it}^{\mathrm{current\ USD}}
+\times \frac{D_{2019}}{D_t}
 $$
 
-The value added of mining production is calculated as  (resource rents). We use the mineral rents data by the Changing Wealth of Nations (CWON), the World Bank (2024).
 Mineral rents are the difference between the value of production for a stock of minerals at world prices and their total costs of production. Minerals included in the calculation are tin, gold, lead, zinc, iron, copper, nickel, silver, bauxite, and phosphate. The resource rent is calculated as the difference between revenues from extraction, the cost of extraction from intermediate inputs, labor, and the user cost of produced capital used in the extraction process. This indicator is expressed in percent of GDP (World Bank, 2024).
-Gross domestic product is the value of final goods and services produced in an economic territory during an accounting period. We use World Bank GDP in current US dollars (NY.GDP.MKTP.CD), adjusted to constant 2019 USD using the U.S. GDP deflator.
-
-$$
-\theta = \text{Mineral rents (\%)} \times \text{Real GDP (\$)}
-$$
-
-Calculating nature’s contribution to the value of mining production utilizes λ (lambda coefficient) to measure the share attributed to nature’s contributions. The share of nature’s contributions to mineral production resource rents is calibrated to the nonrenewable natural capital assets of metals and minerals, such as bauxite, copper, gold, iron ore, lead, nickel, phosphate, silver, tin, cobalt, molybdenum, platinum, and lithium. The values are reported in real 2019 US dollars and calculated using the Törnqvist volume index method.
-The CWON methodology aligns with the System of National Accounts and the System of Environmental-Economic Accounting in estimating the resource rents.
-
-The calculation uses GDP in current USD and the U.S. GDP-deflator ratio (2019 / year t) to express all years in constant 2019 USD.
-
 
 ## 3. Validation
 
-The limitation of this approach is estimating the lambda coefficient. This coefficient can be calibrated to changes in assets calculated using the Törnqvist volume index method. The lambda coefficient can also be calculated using resource rents divided by costs of production. However, this methodology is limited by the industry cost data availability.
+In 2019, the deflator ratio equals one. For countries with positive GDP and observed rents, dividing estimated mineral GEP by current GDP and multiplying by 100 should reproduce the reported rent percentage. Reported zeros remain zero, and missing rent observations remain blank.
 
 ## 4. Results
 
@@ -145,7 +135,7 @@ def format_gep_table(table, group_column, group_label):
     })
     return report_table.style.hide(axis='index').format(
         {gep_display_label: '{:,.2f}'},
-        na_rep='NaN',
+        na_rep='',
     )
 
 # Load the results
@@ -159,7 +149,7 @@ for k, v in p.results[service_label].items():
     # SERVICE-SPECIFIC CODE CUSTOMIZATION GOES HERE: Put whatever you think should be displayed
     # E.g., generate manuscript-ready tables, calculate total values for inline text, make plot pngs, etc
     if k == 'gep_by_country_base_year':
-        total_extractive_materials_provision_value = df['extractive_materials_provision_gep'].sum()
+        total_extractive_materials_provision_value = df['extractive_materials_provision_gep'].sum(min_count=1)
         p.gep_by_country_base_year_table = df[
             [
                 'iso3_r250_id',
@@ -181,16 +171,16 @@ for k, v in p.results[service_label].items():
 
         # Group by useful aggregation columns explicitly and assign each as an attribute to p
         if 'income_grp' in df.columns:
-            p.gep_by_income_grp_base_year_table = df.groupby('income_grp', as_index=False)['extractive_materials_provision_gep'].sum()
+            p.gep_by_income_grp_base_year_table = df.groupby('income_grp', as_index=False)['extractive_materials_provision_gep'].sum(min_count=1)
             p.gep_by_income_grp_base_year_table = p.gep_by_income_grp_base_year_table[['income_grp', 'extractive_materials_provision_gep']]
         if 'region_un' in df.columns:
-            p.gep_by_region_un_base_year_table = df.groupby('region_un', as_index=False)['extractive_materials_provision_gep'].sum()
+            p.gep_by_region_un_base_year_table = df.groupby('region_un', as_index=False)['extractive_materials_provision_gep'].sum(min_count=1)
             p.gep_by_region_un_base_year_table = p.gep_by_region_un_base_year_table[['region_un', 'extractive_materials_provision_gep']]
         if 'continent' in df.columns:
-            p.gep_by_continent_base_year_table = df.groupby('continent', as_index=False)['extractive_materials_provision_gep'].sum()
+            p.gep_by_continent_base_year_table = df.groupby('continent', as_index=False)['extractive_materials_provision_gep'].sum(min_count=1)
             p.gep_by_continent_base_year_table = p.gep_by_continent_base_year_table[['continent', 'extractive_materials_provision_gep']]
         if 'subregion' in df.columns:
-            p.gep_by_subregion_base_year_table = df.groupby('subregion', as_index=False)['extractive_materials_provision_gep'].sum()
+            p.gep_by_subregion_base_year_table = df.groupby('subregion', as_index=False)['extractive_materials_provision_gep'].sum(min_count=1)
 
             # p.gep_by_subregion_base_year_table = p.gep_by_country_base_year_table[['subregion', 'extractive_materials_provision_gep']]
         
@@ -204,7 +194,7 @@ for k, v in p.results[service_label].items():
             ),
             index=False,
             encoding='utf-8',
-            na_rep='NaN',
+            na_rep='',
         )
         hb.df_write(p.gep_by_income_grp_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_income_grp_base_year_table.csv'))
         hb.df_write(p.gep_by_region_un_base_year_table, os.path.join(p.intermediate_dir, service_label, 'gep_result', 'gep_by_region_un_base_year_table.csv'))
@@ -316,7 +306,7 @@ display(p.gep_by_subregion_base_year_table)
 
 ## GEP by Country in `{python} p.base_year`
 ```{python}
-country_table = p.gep_by_country_base_year_table.fillna('NaN').copy()
+country_table = p.gep_by_country_base_year_table.copy().astype(object).fillna('')
 country_table.index = range(1, len(country_table) + 1)
 country_table.index.name = 'Index'
 display(
