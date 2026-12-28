@@ -13,7 +13,8 @@ units beneath the authors' legacy country table, each with its annual expected a
 (BCD50_USD1, 50% damage at 1 m depth, in 2011 USD). The value is summed by country on BCD50_USD1
 and never falls back to BC_USD11 (protected built capital, carried in legacy Sheet1). The country
 values are carried once from 2011 to the base year by the official unadjusted annual-average BLS
-CPI-U ratio (annual_cpi_deflation_factor) and added.
+CPI-U ratio (annual_cpi_deflation_factor), then scaled by the growth of the country's exposed
+built capital over the same years (apply_coral_exposure_growth), and added.
 
 Every function here is a pure transformation over frames, which is what the tests exercise. The
 task module reads the mangrove workbook, the coral study units, the shared US CPI series and the
@@ -21,6 +22,7 @@ countries the mangrove source excluded, and passes them in.
 """
 import logging
 
+import numpy as np
 import pandas as pd
 import hazelbean as hb
 
@@ -43,6 +45,17 @@ MANGROVE_PUBLISHED_VALUE_COLUMN = 'annual_value_2019'
 # CORAL_REEF_VALUE_YEAR USD. Never fall back to BC_USD11 (protected built capital).
 CORAL_REEF_UNIT_COUNTRY_COLUMN = 'COUNTRY'
 CORAL_REEF_UNIT_VALUE_COLUMN = 'BCD50_USD1'
+
+# The coral benefit is avoided damage to built capital in the coral value year. Carrying it to the
+# base year takes the growth of that capital as well as of prices. The growth table holds one ratio
+# per country, base year over coral year, from a national real capital stock, or from national real
+# GDP for the countries named in the configured fallback list. A country with no ratio keeps its
+# coral component missing: no ratio is ever replaced by 1 or 0.
+CORAL_GROWTH_COLUMNS = ('iso3_r250_label', 'source_year', 'target_year', 'growth_ratio', 'growth_source')
+CORAL_GROWTH_CAPITAL_SOURCE = 'PWT11 rnna'
+CORAL_GROWTH_REAL_GDP_SOURCE = 'WorldBank NY.GDP.MKTP.KD'
+CORAL_GROWTH_MISSING_SOURCE = 'missing'
+CORAL_GROWTH_MISSING_REASON = 'no real capital-stock or approved real-GDP growth ratio for the coral value year to the base year'
 
 # The published column naming what each country's total covers, and the label a country
 # carrying both fully measured components gets.
@@ -206,6 +219,97 @@ def coral_reef_gep_by_country(gdf_countries, df_coral_reef_value, deflation_fact
             .agg(coral_reef_value=('coral_reef_value', lambda v: v.sum(min_count=1)),
                  coral_fully_measured=('coral_reef_value', lambda v: bool(v.notna().all()))))
     return df.rename(columns={'coral_reef_value': 'coastal_protection_gep_coral_reef'})
+
+
+def coral_exposure_growth_ratios(df_growth, source_year, target_year, real_gdp_fallback_labels):
+    """The coral exposure-growth table, validated, one row per country.
+
+    Args:
+        df_growth (pd.DataFrame): CORAL_GROWTH_COLUMNS, one row per country.
+        source_year (int): the coral value year every row must start from.
+        target_year (int): the base year every row must end at.
+        real_gdp_fallback_labels (iterable): the only countries allowed a real-GDP ratio.
+
+    Returns:
+        pd.DataFrame: iso3_r250_label, growth_ratio (float, missing where the source is
+        CORAL_GROWTH_MISSING_SOURCE) and growth_source.
+
+    Raises:
+        KeyError: if a required column is absent.
+        ValueError: on a duplicated country, a row for other years, an unknown source, a real-GDP
+            ratio for a country not in the fallback list, a measured ratio that is not finite and
+            positive, or a missing-source row that carries a number.
+    """
+    absent = [c for c in CORAL_GROWTH_COLUMNS if c not in df_growth.columns]
+    if absent:
+        raise KeyError(f'coral growth table missing required columns {absent}')
+    df = df_growth[list(CORAL_GROWTH_COLUMNS)].copy()
+    df['iso3_r250_label'] = df['iso3_r250_label'].astype(str).str.strip().str.upper()
+    duplicated = sorted(set(df.loc[df['iso3_r250_label'].duplicated(), 'iso3_r250_label']))
+    if duplicated:
+        raise ValueError(f'coral growth table repeats countries: {duplicated}')
+    years = (pd.to_numeric(df['source_year'], errors='coerce'), pd.to_numeric(df['target_year'], errors='coerce'))
+    off_span = df.loc[(years[0] != int(source_year)) | (years[1] != int(target_year)), 'iso3_r250_label']
+    if len(off_span):
+        raise ValueError(f'coral growth rows not for {source_year} to {target_year}: {sorted(off_span)}')
+    df['growth_source'] = df['growth_source'].astype(str).str.strip()
+    allowed = {CORAL_GROWTH_CAPITAL_SOURCE, CORAL_GROWTH_REAL_GDP_SOURCE, CORAL_GROWTH_MISSING_SOURCE}
+    unknown = sorted(set(df['growth_source']) - allowed)
+    if unknown:
+        raise ValueError(f'coral growth sources outside {sorted(allowed)}: {unknown}')
+    fallback = df.loc[df['growth_source'] == CORAL_GROWTH_REAL_GDP_SOURCE, 'iso3_r250_label']
+    not_listed = sorted(set(fallback) - set(real_gdp_fallback_labels))
+    if not_listed:
+        raise ValueError(f'real-GDP growth used for countries outside the fallback list: {not_listed}')
+    ratio = pd.to_numeric(df['growth_ratio'], errors='coerce')
+    measured = df['growth_source'] != CORAL_GROWTH_MISSING_SOURCE
+    invalid = df.loc[measured & ~(np.isfinite(ratio) & (ratio > 0)), 'iso3_r250_label']
+    if len(invalid):
+        raise ValueError(f'coral growth ratios not finite and positive: {sorted(invalid)}')
+    filled = df.loc[~measured & ratio.notna(), 'iso3_r250_label']
+    if len(filled):
+        raise ValueError(f'coral growth rows marked missing carry a ratio: {sorted(filled)}')
+    df['growth_ratio'] = ratio.where(measured)
+    return df[['iso3_r250_label', 'growth_ratio', 'growth_source']]
+
+
+def apply_coral_exposure_growth(df_coral_reef, df_growth):
+    """Coral values in base-year prices scaled by their country's exposure growth ratio.
+
+    Applied after coral_reef_gep_by_country, so the CPI factor has already been applied once and is
+    not applied again. The value before growth is kept beside the result. A country whose ratio is
+    missing gets a missing coral component and a stated reason, so the combined total leaves its
+    coral out while any mangrove value it has stands. A valued coral country with no row in the
+    growth table raises, because a table written for another coral version would otherwise drop it
+    silently.
+
+    Args:
+        df_coral_reef (pd.DataFrame): iso3_r250_label, year, coastal_protection_gep_coral_reef
+            (base-year prices), as coral_reef_gep_by_country returns.
+        df_growth (pd.DataFrame): coral_exposure_growth_ratios output.
+
+    Returns:
+        pd.DataFrame: df_coral_reef with coastal_protection_gep_coral_reef scaled, plus
+        coral_reef_value_before_growth, coral_exposure_growth_ratio, coral_exposure_growth_source
+        and coral_exposure_growth_missing_reason.
+
+    Raises:
+        ValueError: if a valued coral country has no row in the growth table.
+    """
+    c = 'coastal_protection_gep_coral_reef'
+    valued = df_coral_reef.loc[df_coral_reef[c].notna(), 'iso3_r250_label']
+    no_row = sorted(set(valued) - set(df_growth['iso3_r250_label']))
+    if no_row:
+        raise ValueError(f'valued coral countries have no row in the growth table: {no_row}')
+    df = df_coral_reef.merge(df_growth, how='left', on='iso3_r250_label')
+    df = df.rename(columns={'growth_ratio': 'coral_exposure_growth_ratio',
+                            'growth_source': 'coral_exposure_growth_source'})
+    df['coral_reef_value_before_growth'] = df[c]
+    df[c] = df[c] * df['coral_exposure_growth_ratio']
+    df['coral_exposure_growth_missing_reason'] = None
+    lost = df['coral_reef_value_before_growth'].notna() & df['coral_exposure_growth_ratio'].isna()
+    df.loc[lost, 'coral_exposure_growth_missing_reason'] = CORAL_GROWTH_MISSING_REASON
+    return df
 
 
 def coverage_label(mangrove_part, coral_part):

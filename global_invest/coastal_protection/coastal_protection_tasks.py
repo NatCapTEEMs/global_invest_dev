@@ -1,4 +1,6 @@
 
+import os
+
 import pandas as pd
 import hazelbean as hb
 from global_invest import utilities
@@ -11,6 +13,10 @@ SOURCE_SHEET_NAME = 'Sheet1'
 # The coral workbook's study-unit sheet, one row per Beck et al. (2018) study unit, which the coral
 # value is summed from.
 CORAL_REEF_UNIT_SHEET_NAME = 'Sheet4'
+# Written beside the outputs once the map is written. Its settings and input fingerprints are what
+# a later run must match to reuse the table and the map.
+COASTAL_PROTECTION_SIGNATURE = 'coastal_protection_signature.json'
+COASTAL_PROTECTION_METHOD = 'bcd50-bls-cpi-exposure-growth-v1'
 
 
 def read_mangrove_values(path):
@@ -55,12 +61,37 @@ def gep_calculation(p):
     publish_inputs(p)
     # Define at least the primary output for the service, which for this project is gep_by_country_base_year.   
     service_results, already_done = utilities.begin_gep_calculation(p, 'coastal_protection')
-    if already_done:
-        return
-
     base_year = coastal_protection_functions.COASTAL_PROTECTION_BASE_YEAR
     if not p.run_this:
         return p
+    table_path = service_results['gep_by_country_base_year']
+    gpkg_path = hb.replace_ext(table_path, 'gpkg')
+    cpi_path = str(p.get_path(p.coastal_protection_us_cpi_input_path))
+    growth_path = str(p.get_path(p.coastal_protection_coral_growth_input_path))
+    fallback_labels = sorted(p.coastal_protection_coral_growth_real_gdp_fallback_labels)
+    signature = {
+        'settings': {'method': COASTAL_PROTECTION_METHOD, 'base_year': base_year,
+                     'coral_value_year': coastal_protection_functions.CORAL_REEF_VALUE_YEAR,
+                     'coral_unit_column': coastal_protection_functions.CORAL_REEF_UNIT_VALUE_COLUMN,
+                     'mangrove_small_area_excluded': sorted(p.coastal_protection_mangrove_small_area_excluded),
+                     'coral_growth_real_gdp_fallback_labels': fallback_labels},
+        'inputs': {name: utilities.file_fingerprint(path) for name, path in (
+            ('mangrove', p.gep_quantity_input_path), ('coral_study_units', p.coral_reef_ref_path),
+            ('us_cpi', cpi_path), ('coral_growth', growth_path),
+            ('mangrove_excluded', p.coastal_protection_mangrove_excluded_path),
+            ('countries', p.gdf_countries_vector_path),
+            ('countries_simplified', p.gdf_countries_vector_simplified_path))},
+    }
+    signature_path = os.path.join(p.cur_dir, COASTAL_PROTECTION_SIGNATURE)
+    reason = utilities.outputs_reuse_reason([table_path, gpkg_path], signature, signature_path)
+    if reason is None:
+        hb.log('coastal_protection reuses its table and map: the signature is unchanged.')
+        return
+    hb.log('coastal_protection recomputes its table and map, %s' % reason)
+    # The signature claims the outputs match it. Removing it before the first write means a run that
+    # stops part way leaves outputs the next run recomputes.
+    if hb.path_exists(signature_path):
+        os.remove(signature_path)
     p.gdf_countries = hb.read_vector(p.gdf_countries_vector_path)
 
     df_mangrove_value = read_mangrove_values(p.gep_quantity_input_path)
@@ -74,7 +105,7 @@ def gep_calculation(p):
               df_coral_reef_value['coral_reef_value'].sum()))
     # The coral table is in CORAL_REEF_VALUE_YEAR USD, carried once to the base year by the
     # official unadjusted annual-average BLS CPI-U ratio (1982-84=100) for coastal protection.
-    cpi = pd.read_csv(str(p.get_path(p.coastal_protection_us_cpi_input_path)))
+    cpi = pd.read_csv(cpi_path)
     coral_deflation = coastal_protection_functions.annual_cpi_deflation_factor(
         cpi, coastal_protection_functions.CORAL_REEF_VALUE_YEAR, base_year)
     hb.log('  coral values carried from %s to %s USD: annual BLS CPI-U factor %.6f'
@@ -84,6 +115,21 @@ def gep_calculation(p):
         p.gdf_countries, df_mangrove_value)
     df_coral_reef = coastal_protection_functions.coral_reef_gep_by_country(
         p.gdf_countries, df_coral_reef_value, coral_deflation, base_year)
+    # The coral benefit protects built capital, which grew between the coral year and the base
+    # year. Each country's coral value is scaled by its configured growth ratio, after the CPI
+    # factor and before the components are combined. A country with no ratio keeps its coral
+    # component missing, so its total holds only what else is measured.
+    df_growth = coastal_protection_functions.coral_exposure_growth_ratios(
+        hb.df_read(growth_path), coastal_protection_functions.CORAL_REEF_VALUE_YEAR, base_year,
+        fallback_labels)
+    df_coral_reef = coastal_protection_functions.apply_coral_exposure_growth(df_coral_reef, df_growth)
+    lost = df_coral_reef['coral_exposure_growth_missing_reason'].notna()
+    hb.log('  coral exposure growth: %d countries scaled, %d without a ratio whose coral component is '
+           'missing (%s), holding %.6f%% of the coral value before growth'
+           % (int(df_coral_reef['coral_exposure_growth_ratio'].notna().sum()), int(lost.sum()),
+              ', '.join(sorted(df_coral_reef.loc[lost, 'iso3_r250_label'])),
+              100.0 * df_coral_reef.loc[lost, 'coral_reef_value_before_growth'].sum()
+              / df_coral_reef['coral_reef_value_before_growth'].sum()))
 
     # Countries the mangrove source removed from its analysis: their mangrove component is
     # missing, not the zero area its processing writes for them. It had two reasons.
@@ -116,10 +162,17 @@ def gep_calculation(p):
         p.results['coastal_protection']['gep_by_country_base_year'])
 
     # Map only: the r264-expanded boundaries, each sub-region carrying its country's value.
-    gdf_gep_by_country_base_year = hb.df_merge(p.gdf_countries_vector_simplified_path, df_gep_by_country_base_year, how='outer', on='ee_r264_id')
+    r264_to_country = p.gdf_countries[['ee_r264_id', 'iso3_r250_label']].drop_duplicates('ee_r264_id')
+    country_values = df_gep_by_country_base_year.drop(
+        columns=[column for column in df_gep_by_country_base_year if column.startswith('ee_r264')])
+    df_map_values = r264_to_country.merge(country_values, on='iso3_r250_label', how='left',
+                                        validate='many_to_one')
+    gdf_gep_by_country_base_year = hb.df_merge(
+        p.gdf_countries_vector_simplified_path, df_map_values, how='outer', on='ee_r264_id')
     gdf_gep_by_country_base_year = coastal_protection_functions.normalize_coverage_column(
         gdf_gep_by_country_base_year)
-    gdf_gep_by_country_base_year.to_file(p.results['coastal_protection']['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
+    gdf_gep_by_country_base_year.to_file(gpkg_path, driver='GPKG')
+    utilities.write_outputs_signature(signature, signature_path)
 
     value_gep_base_year = df_gep_by_country_base_year['coastal_protection_gep'].sum()
     value_gep_both_components = df_gep_by_country_base_year['coastal_protection_gep_both_components'].sum()
