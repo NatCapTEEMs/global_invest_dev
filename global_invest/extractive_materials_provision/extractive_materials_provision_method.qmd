@@ -106,7 +106,7 @@ Both World Bank series are used as published.
 
 ## Adopted result and remaining presentation choices
 
-The full-rent correction is implemented and adopted. The 2019 total is $203,151,690,576.77, with 88 positive values, 119 reported zeros and 43 missing countries. The report and account table use these corrected results. The historical comparisons above retain the earlier 0.49 basis for reference. Removing that factor multiplies nonzero values by 1/0.49, an increase of 104.0816%, without changing coverage.
+The full-rent correction is implemented and adopted. The 2019 total is $204,772,370,256.84, with 88 positive values, 119 reported zeros and 43 missing countries. The report and account table use these corrected results, based on the World Bank GDP release dated 16 December 2026 and full-precision mineral-rent observations. The historical comparisons above retain the earlier 0.49 basis for reference. Removing that factor multiplies nonzero values by 1/0.49, an increase of 104.0816%, without changing coverage.
 
 The author now also applies a US GDP-deflator ratio to historical years. This library's 2019 base-year value already uses current 2019 USD; its other annual rows remain current-year USD under the recorded 3 December currency decision. They must be labelled current-year USD. Adopting the author's historical deflator series would change that separate account-wide decision; it is not required for the 2019 headline account.
 
