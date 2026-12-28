@@ -19,15 +19,21 @@ WORLD_BANK_CSV_URL = (
 
 def _validate_wdi_csv(csv_bytes, indicator_code, years_to_validate):
     """Validate World Bank CSV structure and required year columns."""
+    if not csv_bytes.strip():
+        raise ValueError("Empty CSV")
     first_line = csv_bytes.decode(
         "utf-8-sig", errors="replace"
     ).splitlines()[0].lstrip()
     skiprows = 4 if first_line.startswith(('Data Source', '"Data Source"')) else 0
-    header = pd.read_csv(io.BytesIO(csv_bytes), skiprows=skiprows, nrows=1)
+    header = pd.read_csv(io.BytesIO(csv_bytes), skiprows=skiprows)
+    if ("Indicator Code" not in header or header.empty
+            or not header["Indicator Code"].eq(indicator_code).all()):
+        raise ValueError(f"Expected data for {indicator_code}.")
     if "Country Code" not in header.columns:
         raise ValueError(f"Downloaded {indicator_code} CSV lacks Country Code.")
     missing_years = [
         year for year in years_to_validate if str(year) not in header.columns
+        or not pd.to_numeric(header[str(year)], errors="coerce").notna().any()
     ]
     if missing_years:
         raise ValueError(
@@ -75,21 +81,25 @@ def download_world_bank_indicator(
             archive_bytes = response.read()
 
         with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-            prefix = f"API_{indicator_code}_DS2_en_csv"
-            data_members = [
-                member
-                for member in archive.namelist()
-                if os.path.basename(member).startswith(prefix)
-                and member.lower().endswith(".csv")
-            ]
-            if len(data_members) != 1:
+            # World Bank export filenames vary. Select the data by its contents.
+            matches = []
+            rejected = []
+            for member in archive.namelist():
+                if not member.lower().endswith(".csv"):
+                    continue
+                candidate = archive.read(member)
+                try:
+                    _validate_wdi_csv(candidate, indicator_code, years_to_validate)
+                except ValueError as exc:
+                    rejected.append((member, str(exc)))
+                    continue
+                matches.append((member, candidate))
+            if len(matches) != 1:
                 raise ValueError(
-                    f"Expected one data CSV for {indicator_code}; found {data_members}."
+                    f"Expected one valid CSV for {indicator_code}. "
+                    f"Archive entries: {archive.namelist()}. Rejected: {rejected}."
                 )
-            archive_member = data_members[0]
-            csv_bytes = archive.read(archive_member)
-
-        _validate_wdi_csv(csv_bytes, indicator_code, years_to_validate)
+            archive_member, csv_bytes = matches[0]
 
         with open(temp_path, "wb") as target_file:
             target_file.write(csv_bytes)
@@ -114,6 +124,15 @@ def download_world_bank_indicator(
     except Exception as error:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+        if os.path.exists(target_path):
+            try:
+                with open(target_path, "rb") as cached:
+                    _validate_wdi_csv(cached.read(), indicator_code, years_to_validate)
+            except (OSError, ValueError) as cache_error:
+                logging.warning("Invalid World Bank cache: %s", cache_error)
+            else:
+                logging.warning("Refresh failed (%s). Using %s", error, target_path)
+                return target_path, False
         if os.path.exists(fallback_path):
             try:
                 with open(fallback_path, "rb") as fallback_file:
