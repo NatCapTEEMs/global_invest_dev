@@ -1,0 +1,146 @@
+---
+format:
+  html:
+    embed-resources: true
+    standalone: true
+execute:
+  echo: false          # results report shows tables/figures, not code
+  warning: false
+---
+
+# Fisheries Results
+
+```{python}
+#| output: false
+
+### SETUP CODE: Runs the whole model if it doesn't exist, else loads the results.
+
+import os
+import pandas as pd
+import hazelbean as hb
+
+from global_invest.fisheries import fisheries_initialize
+
+if __name__ == '__main__':
+
+    p = hb.ProjectFlow()
+    p.project_name = 'gep_fisheries'
+    # The rendering task passes the project it is reporting on; the home path is the
+    # fallback for someone opening this qmd directly.
+    p.project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
+        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', p.project_name))
+    p.set_project_dir(p.project_dir)
+
+    fisheries_initialize.build_gep_service_calculation_task_tree(p)
+
+    p.results = {}
+
+    hb.log('Created ProjectFlow object at ' + p.project_dir + '\n    from script ' + p.calling_script + '\n    with base_data set at ' + p.base_data_dir)
+    p.execute()
+```
+
+```{python}
+#| output: false
+
+### DISPLAY SETUP CODE
+
+import pandas as pd
+import os
+import hazelbean as hb
+
+pd.set_option('display.float_format', '{:,.2f}'.format)
+pd.set_option('display.max_rows', 1000)
+
+service_label = 'fisheries'
+
+df = hb.df_read(p.results[service_label]['gep_by_country_base_year'])
+total_fisheries_value = df['fisheries_gep'].sum()
+p.gep_by_country_base_year_table = df[['iso3_r250_name', 'fisheries_gep']]
+```
+
+The analysis estimates a commercial capture-fisheries GEP of $`{python} f"{total_fisheries_value:,.0f}"` for the base year (`{python} f"{int(p.gep_base_year)}"`). The estimate follows the CWoN method: FAO-based economic rent per country from the CWoN 2024 reproducibility package, converted to 2019 USD with the country's CPI (rent × 100 / CPI, with 2019 = 100), extrapolated to 2019 by each country's own 2009–2018 trend and floored at zero. The price basis of the input landed value (`FAO_landval2018`) is unverified, so the CPI step is the implemented conversion, not a confirmed move from a known price year. Countries without CWoN rent data carry no value rather than zero, because no data is not zero rent.
+
+## GEP by Country in Base Year, mapped
+
+```{python}
+#| output: false
+
+from global_invest import utilities
+
+# The service's own value column, not merely the first one ending in _gep: water_supply
+# writes several and the wrong one would map a component as though it were the total.
+map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.columns
+                    else [c for c in df.columns if c.endswith('_gep')][0])
+map_png_path = os.path.join(utilities.report_dir(),
+                            f'{service_label}_gep_by_country_base_year_map.png')
+map_png_path = utilities.plot_gep_choropleth(
+    df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
+    title=f'{service_label} GEP by country', label=map_value_column)
+
+# The account read by region and by income group, which a country table cannot show.
+summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
+```
+
+```{python}
+from IPython.display import Image
+Image(map_png_path) if map_png_path else 'No positive value to map.'
+```
+
+## GEP by Income Group in Base Year
+```{python}
+summary_tables.get('income_grp', 'No income group column in this table.')
+```
+
+## GEP by Region in Base Year
+```{python}
+summary_tables.get('region_un', 'No UN region column in this table.')
+```
+
+## GEP by Continent in Base Year
+```{python}
+summary_tables.get('continent', 'No continent column in this table.')
+```
+
+## GEP by Subregion in Base Year
+```{python}
+summary_tables.get('subregion', 'No subregion column in this table.')
+```
+
+## GEP by Country in Base Year
+```{python}
+p.gep_by_country_base_year_table
+```
+
+## Subsistence Fisheries GEP
+
+```{python}
+#| output: false
+
+df_subsistence = hb.df_read(p.fisheries_subsistence_gep_path)
+total_subsistence_value = df_subsistence['subsistence_fisheries_gep'].sum()
+n_subsistence = int(df_subsistence['subsistence_fisheries_gep'].notna().sum())
+```
+
+A separate service: the consumptive-use value of inland recreational harvest eaten as food, from Lynch et al. (2024), quantity times price summed over species. It totals $`{python} f"{total_subsistence_value:,.0f}"` over `{python} f"{n_subsistence}"` countries, in late-2021 US dollars, not deflated to 2019. The release's own value is carried beside the computed one.
+
+```{python}
+df_subsistence.loc[df_subsistence['subsistence_fisheries_gep'].notna(),
+                   ['iso3_r250_label', 'ee_r264_description', 'subsistence_fisheries_gep',
+                    'subsistence_fisheries_gep_published']]
+```
+
+## Aquaculture GEP
+
+```{python}
+#| output: false
+
+df_aquaculture = hb.df_read(p.fisheries_aquaculture_gep_path)
+total_aquaculture_value = df_aquaculture['aquaculture_gep'].sum()
+n_aquaculture = int(df_aquaculture['aquaculture_gep'].notna().sum())
+```
+
+A separate service: FAO's 2019 aquaculture production value, with aquatic plants, aquatic mammals, crocodiles and alligators, and pearls, shells, corals and sponges left out as the authors' cleaning does, times the natural-resource share of the GTAP fishing sector's gross output in the country's region. It totals $`{python} f"{total_aquaculture_value:,.0f}"` over `{python} f"{n_aquaculture}"` countries. The figure on the share of value added is shown beside it for comparison.
+
+```{python}
+df_aquaculture[['iso3_r250_name', 'aquaculture_gep', 'aquaculture_gep_on_value_added_share']]
+```

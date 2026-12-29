@@ -1,5 +1,5 @@
 ---
-title: "Overview of Ecosystem Service: Carbon Storage and Sequestration"
+title: "Overview of Ecosystem Service: Terrestrial Carbon Storage"
 format:
   pdf:
     toc: false
@@ -21,15 +21,17 @@ author:
     affiliations: University of Minnesota
   - name: Nfamara Dampha
     affiliations: University of Minnesota
+  - name: Chiara Colesanti Senni
+    affiliations: University of Zurich
   - name: Haku Bo
     affiliations: University of Minnesota
 abstract: |
 
-keywords: [template, demo]
 bibliography: references.bib
 ---
 
-This section outlines how we value carbon sequestration as an ecosystem service within the GEP framework.The analysis focuses specifically on carbon sequestration provided by terrestrial ecosystems, which is appraised in terms of its contribution to climate change mitigation. By quantifying the carbon sequestration capacity of these ecosystems, we aim to capture their role in reducing atmospheric greenhouse gas concentrations, thereby contributing to global climate regulation.
+This section outlines how we value carbon sequestration as an ecosystem service within the GEP framework. The analysis focuses specifically on carbon sequestration provided by terrestrial ecosystems, which is appraised in terms of its contribution to climate change mitigation. By quantifying the carbon sequestration capacity of these ecosystems, we aim to capture their role in reducing atmospheric greenhouse gas concentrations, thereby contributing to global climate regulation.
+
 
 
 # Methods
@@ -38,14 +40,13 @@ This section outlines how we value carbon sequestration as an ecosystem service 
 ## Estimating Quantity
 
 
-We followed the methodology outlined in @johnson2023investing to quantify global carbon sequestration. To estimate the quantity of carbon sequestered, we implemented a two-stage modeling framework, as illustrated in @fig-carbon-workflow.
+We followed the methodology outlined in @johnson2023investing to quantify global carbon sequestration. To estimate the quantity of carbon sequestered, we implemented a two-stage modeling framework, as illustrated in panels (a) and (b) of @fig-carbon-workflow.
 
 First, we utilized an advanced global carbon density map developed by @spawn2020harmonized to update the carbon pool. This dataset consists of harmonized vegetation-specific maps that integrate both aboveground and belowground biomass into a single, comprehensive spatial representation for the year 2010, thereby enabling more accurate assessments of carbon stocks across diverse ecosystems. To construct the carbon pool table or carbon density lookup table, we combined the 300 m land use and land cover (LULC) data from the European Space Agency Climate Change Initiative Land Cover (ESA CCI LC) with the carbon zone map employed by @gibbs2008new. This integrated methodology enhances both the spatial resolution and contextual relevance of carbon stock estimations.
 
 Second, we applied the updated carbon density lookup table and the carbon zone map to a time series of LULC data, also derived from ESA CCI LC, to enable dynamic assessments of carbon storage over time.
 
-![Workflow for quantifying the global carbon sequestration. (a) The Data Preparation phase integrates the carbon zone map employed by @gibbs2008new, global ESA LULC data for 2010, and carbon density data from @spawn2020harmonized to generate a carbon density lookup table.
-(b) The Time-Series Application phase applies the carbon density lookup table to sequential ESA LULC maps to estimate globally annual carbon density values.](figures/GEP_carbon_workflow.png){#fig-carbon-workflow width=100%}
+![Workflow for quantifying and valuing global carbon storage. (a) The Data Preparation phase integrates the carbon zone map employed by @gibbs2008new, base-year ESA LULC data, and carbon density data from @spawn2020harmonized to generate a carbon density lookup table. (b) The Application phase applies the lookup table to the base-year LULC and carbon zone maps to obtain per-cell carbon density, then multiplies by cell area to obtain per-cell carbon stocks. The same calculation applies to any LULC time series for dynamic assessment. (c) The Valuation phase sums carbon stocks per country and multiplies by the annual rental social cost of carbon to yield GEP by country.](figures/GEP_carbon_workflow.png){#fig-carbon-workflow width=100%}
 
 
 ## Estimating Price
@@ -57,19 +58,69 @@ $$
 $$
 
 
-where $P_C(t)$ denotes the social cost of carbon in year $t$, and $\lambda$ represents net discount rate equal to
-the difference between the discount rate and the rate of growth of carbon prices. This formulation reflects the rental valuation approach, capturing the annualized benefit of temporarily storing one metric ton of CO2 for one year. This measure represents the annualized marginal damage cost of emitting an additional metric ton of CO2, thereby aligning our valuation approach with established climate policy frameworks and principles of intertemporal cost-benefit analysis. We adopt a carbon price of \$678.33 per metric ton of carbon (C), corresponding to the mean social cost of CO2 estimated by @rennert_comprehensive_2022. This value is employed for $P_C(t)$, the carbon price at time $t$. Furthermore, a discount rate of 2% is applied, following the same source. Based on these parameters, the annual carbon rental rate is calculated to be approximately $13.43 per ton of C.
+where $P_C(t)$ denotes the social cost of carbon in year $t$, and $r$ represents the net discount rate equal to
+the difference between the discount rate and the rate of growth of carbon prices. This formulation reflects the rental valuation approach, capturing the annualized benefit of temporarily storing one metric ton of CO2 for one year. This measure represents the annualized marginal damage cost of emitting an additional metric ton of CO2, thereby aligning our valuation approach with established climate policy frameworks and principles of intertemporal cost-benefit analysis. We adopt a carbon price of \$678.33 per metric ton of carbon (C), corresponding to the mean social cost of CO2 of roughly \$185 per metric ton of CO2 estimated by @rennert_comprehensive_2022 (converted to a per-carbon basis by the 44/12 mass ratio). This value is employed for $P_C(t)$, the carbon price at time $t$, and a discount rate of 2% is applied, following the same source. The rental rate the model applies is read year by year from the carbon-price series (`rental scc r2%` in `carbon_prices.xlsx`). For the base year 2019 it is \$13.19 per ton of C. The series takes the \$185 per ton of CO2 for 2020 back to 2019 by US inflation, \$181.60 per ton of CO2 or \$665.87 per ton of C, and applies $1 - e^{-0.02}$ to it. The same rate on the 2020 value, \$678.33, gives \$13.43.
 
 ## Valuation
 
 After estimating both the quantity and price of carbon sequestration, the economic value of carbon sequestration, is calculated as:
 
 $$
-\text{GEP}_{\text{carbon storage and sequestration}}} = Q \cdot P \cdot \lambda= \text{Carbon Storage} \times \text{Rental SCC} \times 1
+\text{GEP}_{\text{carbon storage and sequestration}} = Q \cdot P \cdot \lambda = \text{Carbon Storage} \times \text{Rental SCC} \times 1
 $$
 
 where $Q$ represents the quantity of carbon storage (in metric tons), and $P$ denotes the annual rental SCC per ton. This formulation aligns with the GEP framework, translating biophysical carbon sequestration into monetary value.
 
 
-# References
+## Source and implementation
 
+The write-up is the authors' terrestrial carbon document of 28 October 2026 in the shared folder
+of current write-ups. The registered code is the `terrestrial_carbon` folder of
+`NatCapTEEMs/global_invest_dev` at `3be9ae5` (folder last changed at `f0de419`). The library
+follows its chain: Spawn et al. (2020) above- and below-ground biomass carbon for 2010, scaled
+from integers to Mg C per hectare and added, reprojected by nearest neighbour onto the land-cover
+grid, a lookup of the mean density per land-cover class and carbon zone, the 2019 density raster
+from it, times hectares per cell, summed by region and then by country. The lookup's classes come
+from the 2010 land cover, the year of the Spawn map, as in the write-up and the authors' current
+code, and the lookup is applied to the 2019 land cover.
+
+Carbon zone 0 is the zone map's fill, the cells outside every carbon zone. As in the authors' code,
+it has no key in the lookup, so its cells carry no density, missing rather than zero. A country
+whose regions hold no valid cell is therefore missing, a blank row. A country whose valid cells sum
+to zero is zero. The price is the stated \$13.19 per Mg C (`land_carbon_price_usd_per_mg_c`), as in
+the write-up and the authors' code. It is the series value, 13.185088586933462, rounded to cents,
+and a run stops if the stated price stops being that. A blank parameter uses the full value, which
+on the same stock is \$1.98 billion lower.
+
+The library differs from the registered code in three places, none of them a method change. It
+publishes one row per country, where the registered code repeats a split country's value on
+each of its sub-regions (six countries, 23.49% too high in total). It gives each cell to the one
+region that covers its centre, where the registered code lets a border cell count in both
+neighbours. And it runs end to end, where the registered reprojection step reads a path nothing
+sets.
+
+## Output
+
+`gep_calculation` writes `gep_by_country_base_year.csv` into its own task directory, holding the
+r250 identifiers and attributes, `year`, `terrestrial_carbon_quantity` (Mg C), the rental rate
+`rental scc r2%` and `terrestrial_carbon_gep`.
+
+## Coverage
+
+The table is one row for each of the account's 250 countries, base year 2019, in 2019
+USD. 234 rows carry a value, totalling \$5,330,140,453,100.16 on 404.1 billion Mg C. The same stock
+at the full series price gave \$5,328,155,728,197.37 in the earlier table. Antarctica is
+zero and 15 small islands and territories are missing, the same rows as in the authors' table. A zero means the
+computation returned zero. A missing row means the data to compute one is absent.
+
+## What is open
+
+- The residual against the authors' 1 September table is explained in total, not country by
+  country. Keys, masks and price are identical. The values differ by \$6,659 in
+  total, 504.86 Mg C or 1.25e-9 of the stock, and every country lies within the bound that float32
+  storage of the densities allows, the largest at 9.1e-8. In total the residual splits into the
+  lookup means and the per-cell storage.
+- The lookup means are checked for range and plausibility, not recomputed from the Spawn raster,
+  which takes one global pass over 8.4 billion cells.
+
+# References

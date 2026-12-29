@@ -1,1774 +1,834 @@
-# =============================================================================
-# imports
-# =============================================================================
-import os
-import re
-import rasterio
-from rasterio.mask import mask
-from rasterio.enums import Resampling
-from rasterio.merge import merge
-import rasterio.warp
-import rasterio.features
-import rasterio.vrt
-import numpy as np
-from tqdm import tqdm
-import gc
-import rioxarray as rxr
-import dask.array as da
-import dask.dataframe as dd
-import pandas as pd
-import numpy as np
-from tqdm import tqdm
+"""Coastal-carbon science: pure functions over arrays and frames.
+
+Nothing here opens a file. The task layer reads the rasters and vectors, hands the arrays and
+frames in, and writes back what it gets -- so every step below can be pinned on a hand-built
+input in the test suite.
+
+TWO SURFACES BY DESIGN. Every function up to and including `coastal_carbon_storage_value_frame`
+works on the marine surface (eemarine_r566: one row per EEZ or coastal region, the
+gep_regions_input_path cell in es_config). Only the last two collapse that surface to one row
+per country: `eez_storage_value_by_iso3` keeps the marine `_EEZ` rows, and
+`collapse_to_iso3_r250` joins them onto the canonical r264 row per country. Summing r264 rows
+directly would count a split country once per sub-region -- see global_invest/utilities.py.
+
+The valuation is storage-only, and identical in form to terrestrial carbon: mapped habitat
+area x per-habitat carbon density = stock (Mg C), stock x the base-year rental social cost of
+carbon = GEP ($).
+
+Soil carbon is the stock in the configured top layer (coastal_carbon_soil_depth_cm). The
+mangrove and salt marsh soil products and their latitude fallbacks are stated for the source
+depth (coastal_carbon_soil_source_depth_cm), and the density functions take the ratio of the
+two as `soil_depth_share`, a linear share of the profile.
+"""
+
+import math
+
 import geopandas as gpd
-import pyogrio
-import glob
-import os
-os.environ["CHECK_DISK_FREE_SPACE"] = "FALSE"
-# =============================================================================
-# define functions
-# =============================================================================
-
-
-
-
-import os
-import glob
-import rasterio
-from rasterio.merge import merge
-import re
-from tqdm import tqdm
-
-
-# Function to extract longitude from filename
-def extract_longitude(filename):
-    """
-    Extract longitude coordinate from filename.
-    Handles patterns like:
-    - GWL_FCS30D_2019Maps_E0N10.tif -> E0
-    - GWL_FCS30D_2019Maps_E10N20.tif -> E10
-    - GWL_FCS30D_2019Maps_W5N15.tif -> W5
-    """
-    # Pattern to match longitude coordinates (E or W followed by digits)
-    pattern = r'([EW]\d+)'
-    match = re.search(pattern, filename)
-    if match:
-        return match.group(1)  # Returns E0, E10, W5, etc.
-    return None
-
-def group_tif_files_by_longitude(input_folder):
-    """
-    Group TIFF files by their longitude coordinate.
-    """
-    tif_files = glob.glob(os.path.join(input_folder, "*.tif"))
-    tif_files.extend(glob.glob(os.path.join(input_folder, "*.tiff")))
-
-    if not tif_files:
-        print("No TIFF files found!")
-        return {}
-
-    # Group files by longitude
-    file_groups = {}
-    for file_path in tif_files:
-        filename = os.path.basename(file_path)
-        lon_group = extract_longitude(filename)
-        
-        if lon_group is None:
-            print(f"Warning: Could not extract longitude from {filename}, skipping")
-            continue
-            
-        if lon_group not in file_groups:
-            file_groups[lon_group] = []
-        file_groups[lon_group].append(file_path)
-    
-    # Sort files within each group by latitude for consistent merging
-    for lon_group in file_groups:
-        file_groups[lon_group].sort()
-    
-    return file_groups
-
-def merge_tif_files_by_longitude(input_folder, output_folder):
-    """
-    Group TIFF files by longitude and merge each group separately.
-    For example, files with E0N10 and E0N15 will be merged into one file for longitude E0.
-    """
-    # Group files by longitude
-    file_groups = group_tif_files_by_longitude(input_folder)
-    
-    if not file_groups:
-        print("No valid TIFF files with coordinate patterns found!")
-        return
-    
-    print(f"Found {len(file_groups)} longitude groups: {list(file_groups.keys())}")
-    
-    # Process each group separately
-    for lon_group, file_list in file_groups.items():
-        print(f"\nProcessing longitude {lon_group} with {len(file_list)} files:")
-        for file in file_list:
-            print(f"  - {os.path.basename(file)}")
-        
-        # Generate output filename
-        first_filename = os.path.basename(file_list[0])
-        base_pattern = re.sub(r'_[EW]\d+[NS]\d+', '', first_filename)  # Remove coordinate part
-        base_pattern = re.sub(r'\.tiff?$', '', base_pattern)  # Remove extension
-        
-        output_filename = f"{base_pattern}_{lon_group}.tif"
-        output_path = os.path.join(output_folder, output_filename)
-        
-        if os.path.exists(output_path):
-            print(f"{output_filename} already exists")
-            continue
-
-        # Merge files in this longitude group
-        merge_longitude_group(file_list, output_path, lon_group)
-
-def merge_longitude_group(file_list, output_path, longitude):
-    """
-    Merge a group of TIFF files that share the same longitude.
-    This will create north-south strips for each longitude band.
-    """
-    if len(file_list) == 1:
-        print(f"Only one file for longitude {longitude}, copying...")
-        try:
-            with rasterio.open(file_list[0]) as src:
-                data = src.read()
-                meta = src.meta.copy()
-            
-            with rasterio.open(output_path, "w", **meta) as dest:
-                dest.write(data)
-            print(f"Copied single file to: {output_path}")
-        except Exception as e:
-            print(f"Error copying single file: {e}")
-        return
-
-    print(f"Merging {len(file_list)} files for longitude {longitude}...")
-
-    # Open all datasets for this longitude
-    datasets = []
-    try:
-        for file_path in file_list:
-            src = rasterio.open(file_path)
-            datasets.append(src)
-        
-        # Get metadata from first dataset
-        first_meta = datasets[0].meta.copy()
-        nodata = first_meta.get('nodata', None)
-        
-        # Merge all datasets for this longitude
-        mosaic, out_transform = merge(
-            datasets,
-            method='first',
-            nodata=nodata
-        )
-        
-        # Update metadata
-        first_meta.update({
-            "height": mosaic.shape[1],
-            "width": mosaic.shape[2],
-            "transform": out_transform,
-            "compress": "lzw"
-        })
-        
-        # Write output
-        print(f"Writing output for longitude {longitude}...")
-        with rasterio.open(output_path, "w", **first_meta) as dest:
-            if nodata is not None:
-                dest.fill(nodata)
-            
-            for i in tqdm(range(mosaic.shape[0]), desc="Writing bands"):
-                dest.write(mosaic[i], i + 1)
-        
-        print(f"Successfully merged {len(file_list)} files to: {output_path}")
-        print(f"Final output size: {mosaic.shape}")
-        
-    except Exception as e:
-        print(f"Error processing longitude {longitude}: {e}")
-    
-    finally:
-        # Ensure all datasets are closed
-        for src in datasets:
-            if not src.closed:
-                src.close()
-
-
-
-
-if __name__ == "__main__":
-    input_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_FCS30D_2019"
-    output_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019"
-    
-    # Create output folder if it doesn't exist
-    os.makedirs(output_folder, exist_ok=True)
-    
-    # Merge files by longitude
-    merge_tif_files_by_longitude(input_folder, output_folder)
-
-#%%
-
-
-import rasterio
-from rasterio.transform import from_bounds
 import numpy as np
-
-def create_blank_global_canvas(output_path, resolution=0.008333333333333333, dtype='uint16', nodata_val=255):
-    """Creates a blank raster file covering the full globe."""
-    
-    # Standard WGS 84 Bounds (Full Extent)
-    bounds = [-180.0, -90.0, 180.0, 90.0] 
-    
-    # Calculate transform (top-left corner coordinates)
-    transform = from_bounds(*bounds, width=360 / resolution, height=180 / resolution)
-    
-    # Calculate Height and Width (number of rows and columns)
-    height = int(180 / resolution)
-    width = int(360 / resolution)
-
-    # Define metadata
-    profile = {
-        'driver': 'GTiff',
-        'dtype': dtype,
-        'count': 1,  # Single band for LULC
-        'crs': 'EPSG:4326', # WGS 84 standard
-        'transform': transform,
-        'width': width,
-        'height': height,
-        'nodata': nodata_val,
-        'compress': 'lzw'
-    }
-    
-    # Initialize a blank NumPy array filled with the nodata value
-    blank_array = np.full((1, height, width), nodata_val, dtype=dtype)
-    
-    # Write the file
-    with rasterio.open(output_path, 'w', **profile) as dst:
-        dst.write(blank_array)
-        
-    print(f"✅ Created blank global map: {output_path} with shape ({height}, {width})")
-
-# Example: create_blank_global_canvas("blank_global_lulc_canvas.tif", resolution=0.008333)
-
-output_file_path = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/global_map.tif"
-
-create_blank_global_canvas(output_file_path, resolution=0.008333333333333333, dtype='uint16', nodata_val=255)
-
-
-
-
-
-import rasterio
-import numpy as np
-import os
-import glob
-from tqdm import tqdm
-from rasterio.warp import reproject, Resampling
-from rasterio.windows import from_bounds
-
-def insert_multiple_lulc_tiles(global_map_path, lulc_input_folder, output_path):
-    """
-    Inserts pixel values from all LULC tiles in a folder into the corresponding 
-    area of a global map array (the base mosaic), handling necessary reprojection 
-    and ensuring integer data type compatibility for categorical LULC data.
-
-    Args:
-        global_map_path (str): Path to the base global raster file (the canvas).
-        lulc_input_folder (str): Folder containing all the LULC tile files.
-        output_path (str): Path to save the updated global raster.
-    """
-    
-    # 1. Get the list of LULC files
-    lulc_files = glob.glob(os.path.join(lulc_input_folder, "*.tif"))
-    lulc_files.extend(glob.glob(os.path.join(lulc_input_folder, "*.tiff")))
-    lulc_files.sort()
-
-    if not lulc_files:
-        print("❌ No LULC TIFF files found in the specified folder!")
-        return
-        
-    print(f"Found {len(lulc_files)} LULC tiles to process.")
-
-    # 2. Open the global map and initialize the mutable mosaic
-    try:
-        with rasterio.open(global_map_path) as global_src:
-            global_profile = global_src.profile
-            
-            # Read the entire global data into a mutable array for in-place updates
-            mosaic_array = global_src.read() 
-            
-            # Check for multi-band, assuming insertion happens in Band 1 (index 0)
-            if mosaic_array.shape[0] > 1:
-                 print("⚠️ Global map has multiple bands. Insertion will only happen in the first band (index 0).")
-            
-    except Exception as e:
-        print(f"❌ Error during global raster initialization: {e}")
-        return
-
-    # 3. Loop through all LULC tiles and insert
-    for i, lulc_file in enumerate(tqdm(lulc_files, desc="Inserting LULC Tiles")):
-        
-        try:
-            with rasterio.open(lulc_file) as lulc_src:
-                lulc_data = lulc_src.read()
-                
-                if lulc_data.shape[0] != 1:
-                    print(f"\n❌ Skipping {os.path.basename(lulc_file)}: Must be a single band.")
-                    continue
-                
-                lulc_array = lulc_data[0] # The 2D array of values
-                
-                # Get the necessary metadata
-                lulc_bounds = lulc_src.bounds
-                lulc_transform = lulc_src.transform
-                lulc_crs = lulc_src.crs
-                
-                # Get LULC nodata and explicitly cast to an integer (safe default of 0)
-                lulc_nodata = int(lulc_src.nodata) if lulc_src.nodata is not None else 0
-
-            # Calculate the window (pixel indices) on the global grid
-            window = from_bounds(
-                lulc_bounds.left, lulc_bounds.bottom, lulc_bounds.right, lulc_bounds.top, 
-                global_profile['transform']
-            )
-            
-            # Extract array indices and target dimensions
-            row_start, row_end = window.row_off, window.row_off + window.height
-            col_start, col_end = window.col_off, window.col_off + window.width
-            target_height = row_end - row_start
-            target_width = col_end - col_start
-            
-            # 4. Resample LULC array if shapes don't match (fixing misalignment/resolution)
-            if lulc_array.shape != (target_height, target_width):
-                
-                # CRITICAL FIX: Explicitly set the destination dtype to a safe integer type (np.int16)
-                resampled_lulc = np.empty((target_height, target_width), dtype=np.int16) 
-                
-                out_transform = global_src.window_transform(window)
-                
-                reproject(
-                    source=lulc_data, 
-                    destination=resampled_lulc,
-                    src_transform=lulc_transform,
-                    src_crs=lulc_crs,
-                    dst_transform=out_transform,
-                    dst_crs=global_profile['crs'],
-                    resampling=Resampling.nearest, 
-                    
-                    # Ensure nodata values are integers
-                    src_nodata=lulc_nodata, 
-                    dst_nodata=lulc_nodata
-                )
-                lulc_array = resampled_lulc
-            
-            # 5. Insert the LULC data into the global map array (Overwriting Band 1)
-            # This works because lulc_array (resampled or not) is now the correct shape
-            # and an integer type, ready to be assigned to the mosaic array.
-            mosaic_array[0, row_start:row_end, col_start:col_end] = lulc_array
-
-        except Exception as e:
-            print(f"\n❌ An error occurred processing {os.path.basename(lulc_file)}: {e}")
-            continue
-
-    # 6. Write the final output
-    out_meta = global_profile.copy()
-    out_meta.update({"compress": "lzw"})
-    
-    print("\nWriting final output mosaic...")
-    try:
-        # Re-open global_src for the profile, but write the mosaic_array
-        with rasterio.open(output_path, "w", **out_meta) as dest:
-            dest.write(mosaic_array)
-
-        print(f"✅ Successfully created final mosaic and saved to: {output_path}")
-
-    except Exception as e:
-        print(f"❌ Error writing output file: {e}")
-
-
-
-
-global_map_path = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/global_map.tif"
-lulc_input_folder =  "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019_latitude"
-#lulc_input_folder =  "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_FCS30D_2019"
-output_path = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019.tif"
-insert_multiple_lulc_tiles(global_map_path, lulc_input_folder, output_path)
-
-
-#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-import os
-import glob
-import rasterio
-from rasterio.merge import merge
-import re
+import pandas as pd
+import shapely
+from shapely.geometry import box
 from tqdm import tqdm
 
-def extract_latitude(filename):
-    """
-    Extract latitude coordinate from filename.
-    Handles patterns like:
-    - GWL_FCS30D_2019Maps_E0N10.tif -> N10
-    - GWL_FCS30D_2019Maps_E10S20.tif -> S20
-    - GWL_FCS30D_2019Maps_W5N15.tif -> N15
-    """
-    # Pattern to match latitude coordinates (N or S followed by digits)
-    pattern = r'[EW]\d+([NS]\d+)'
-    match = re.search(pattern, filename)
-    if match:
-        return match.group(1)  # Returns N10, S20, N15, etc.
-    return None
+# The three habitats this service values, in the order every combined frame is written in.
+COASTAL_ECOSYSTEMS = ('mangrove', 'salt_marsh', 'seagrass')
 
-def group_tif_files_by_latitude(input_folder):
-    """
-    Group TIFF files by their latitude coordinate.
-    """
-    tif_files = glob.glob(os.path.join(input_folder, "*.tif"))
-    tif_files.extend(glob.glob(os.path.join(input_folder, "*.tiff")))
-
-    if not tif_files:
-        print("No TIFF files found!")
-        return {}
-
-    # Group files by latitude
-    file_groups = {}
-    for file_path in tif_files:
-        filename = os.path.basename(file_path)
-        lat_group = extract_latitude(filename)
-        
-        if lat_group is None:
-            print(f"Warning: Could not extract latitude from {filename}, skipping")
-            continue
-            
-        if lat_group not in file_groups:
-            file_groups[lat_group] = []
-        file_groups[lat_group].append(file_path)
-    
-    # Sort files within each group by longitude for consistent merging
-    for lat_group in file_groups:
-        file_groups[lat_group].sort()
-    
-    return file_groups
-
-def merge_tif_files_by_latitude(input_folder, output_folder):
-    """
-    Group TIFF files by latitude and merge each group separately.
-    For example, files with E0N10 and W10N10 will be merged into one file for latitude N10.
-    """
-    # Group files by latitude
-    file_groups = group_tif_files_by_latitude(input_folder)
-    
-    if not file_groups:
-        print("No valid TIFF files with coordinate patterns found!")
-        return
-    
-    print(f"Found {len(file_groups)} latitude groups: {list(file_groups.keys())}")
-    
-    # Process each group separately
-    for lat_group, file_list in file_groups.items():
-        print(f"\nProcessing latitude {lat_group} with {len(file_list)} files:")
-        for file in file_list:
-            print(f"  - {os.path.basename(file)}")
-        
-        # Generate output filename
-        first_filename = os.path.basename(file_list[0])
-        base_pattern = re.sub(r'_[EW]\d+[NS]\d+', '', first_filename)  # Remove coordinate part
-        base_pattern = re.sub(r'\.tiff?$', '', base_pattern)  # Remove extension
-        
-        output_filename = f"{base_pattern}_{lat_group}.tif"
-        output_path = os.path.join(output_folder, output_filename)
-        
-        if os.path.exists(output_path):
-            print(f"{output_filename} already exists")
-            continue
-
-        # Merge files in this latitude group
-        merge_latitude_group(file_list, output_path, lat_group)
-
-def merge_latitude_group(file_list, output_path, latitude):
-    """
-    Merge a group of TIFF files that share the same latitude.
-    This will create east-west strips for each latitude band.
-    """
-    if len(file_list) == 1:
-        print(f"Only one file for latitude {latitude}, copying...")
-        try:
-            with rasterio.open(file_list[0]) as src:
-                data = src.read()
-                meta = src.meta.copy()
-            
-            with rasterio.open(output_path, "w", **meta) as dest:
-                dest.write(data)
-            print(f"Copied single file to: {output_path}")
-        except Exception as e:
-            print(f"Error copying single file: {e}")
-        return
-
-    print(f"Merging {len(file_list)} files for latitude {latitude}...")
-
-    # Open all datasets for this latitude
-    datasets = []
-    try:
-        for file_path in file_list:
-            src = rasterio.open(file_path)
-            datasets.append(src)
-        
-        # Get metadata from first dataset
-        first_meta = datasets[0].meta.copy()
-        nodata = first_meta.get('nodata', None)
-        
-        # Merge all datasets for this latitude
-        mosaic, out_transform = merge(
-            datasets,
-            method='first',
-            nodata=nodata
-        )
-        
-        # Update metadata
-        first_meta.update({
-            "height": mosaic.shape[1],
-            "width": mosaic.shape[2],
-            "transform": out_transform,
-            "compress": "lzw"
-        })
-        
-        # Write output
-        print(f"Writing output for latitude {latitude}...")
-        with rasterio.open(output_path, "w", **first_meta) as dest:
-            if nodata is not None:
-                dest.fill(nodata)
-            
-            for i in tqdm(range(mosaic.shape[0]), desc="Writing bands"):
-                dest.write(mosaic[i], i + 1)
-        
-        print(f"Successfully merged {len(file_list)} files to: {output_path}")
-        print(f"Final output size: {mosaic.shape}")
-        
-    except Exception as e:
-        print(f"Error processing latitude {latitude}: {e}")
-    
-    finally:
-        # Ensure all datasets are closed
-        for src in datasets:
-            if not src.closed:
-                src.close()
-
-# Usage
-if __name__ == "__main__":
-    input_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_FCS30D_2019"
-    output_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019_latitude"
-    
-    # Create output folder if it doesn't exist
-    os.makedirs(output_folder, exist_ok=True)
-    
-    # Merge files by latitude
-    merge_tif_files_by_latitude(input_folder, output_folder)
+M2_PER_HA = 10000.0
+# EPSG:6933 (NSIDC EASE-Grid 2.0 Global): the equal-area projection polygon extents are
+# measured in. Areas measured in a geographic CRS are not areas.
+EQUAL_AREA_EPSG = 6933
+MG_C_PER_PG = 1e9
+# The marine surface carries one row per EEZ plus land/territorial rows for the same coast;
+# only the EEZ rows are valued, so the coast is counted once.
+EEZ_LABEL_SUFFIX = '_EEZ'
 
 
+# ============================================================================
+# Per-pixel ecosystem carbon density
+# ============================================================================
 
-#%%
+# Mangrove (Hamilton & Friess 2018 + IPCC 2014 zone BGB + Beck 2023 Köppen-Geiger + Sanderman 2018 SOC)
+MANGROVE_BGB_AGB_RATIO_TROPICAL_WET = 0.49
+MANGROVE_BGB_AGB_RATIO_TROPICAL_DRY = 0.29
+MANGROVE_BGB_AGB_RATIO_SUBTROPICAL = 0.96
+MANGROVE_TROPICAL_LAT_THRESHOLD = 23.5
+MANGROVE_TROPICAL_WET_PRECIP_THRESHOLD_MM = 2000.0
+MANGROVE_AGB_TO_C = 0.48   # Hamilton & Friess 2018
+MANGROVE_BGB_TO_C = 0.39   # Howard et al. 2014
 
-
-import rasterio
-from rasterio.merge import merge
-import os
-import glob
-from tqdm import tqdm
-import gc
-
-def merge_all_tifs_into_one(input_folder, output_file_path):
-    """
-    Simply merge all TIFF files in input folder into a single file.
-    """
-    # Get all TIFF files
-    tif_files = glob.glob(os.path.join(input_folder, "*.tif"))
-    tif_files.extend(glob.glob(os.path.join(input_folder, "*.tiff")))
-    
-    if not tif_files:
-        print("No TIFF files found!")
-        return
-    
-    print(f"Found {len(tif_files)} TIFF files to merge into one")
-    
-    # Check if output already exists
-    if os.path.exists(output_file_path):
-        print(f"✓ Merged file already exists: {output_file_path}")
-        return
-    
-    print("Merging all files into one...")
-    
-    # Use rasterio environment context manager
-    with rasterio.Env() as env:
-        datasets = []
-        try:
-            # Open all datasets
-            for file_path in tqdm(tif_files, desc="Opening files"):
-                ds = rasterio.open(file_path)
-                datasets.append(ds)
-            
-            # Get metadata from first dataset
-            meta = datasets[0].meta.copy()
-            nodata = meta.get('nodata', None)
-            
-            # Merge all files
-            mosaic, transform = merge(datasets, method='first', nodata=nodata)
-            
-            # Update metadata
-            meta.update({
-                "height": mosaic.shape[1],
-                "width": mosaic.shape[2],
-                "transform": transform,
-                "compress": "lzw"
-            })
-            
-            # Write output
-            with rasterio.open(output_file_path, "w", **meta) as dest:
-                if nodata is not None:
-                    dest.fill(nodata)
-                
-                for i in tqdm(range(mosaic.shape[0]), desc="Writing bands"):
-                    dest.write(mosaic[i], i + 1)
-            
-            print(f"✓ Successfully created merged file: {output_file_path}")
-            print(f"Final size: {mosaic.shape}")
-            
-        except Exception as e:
-            print(f"✗ Error merging files: {e}")
-            # Remove partial output file if error occurred
-            if os.path.exists(output_file_path):
-                try:
-                    os.remove(output_file_path)
-                    print("Removed partial output file")
-                except:
-                    pass
-        
-        finally:
-            # Close all datasets explicitly
-            print("Closing datasets...")
-            for i, ds in enumerate(datasets):
-                try:
-                    if not ds.closed:
-                        ds.close()
-                except Exception as e:
-                    print(f"Warning: Could not close dataset {i}: {e}")
-            
-            # Clear the list to help garbage collection
-            datasets.clear()
-            
-            # Force garbage collection
-            gc.collect()
-
-input_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019_latitude"
-    
-output_file_path = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019.tif"
-    
-merge_all_tifs_into_one(input_folder, output_file_path)
-
-
-
-def merge_all_tifs_into_one_safe(input_folder, output_file_path):
-    """
-    Simply merge all TIFF files in input folder into a single file.
-    Uses context managers for all file operations.
-    """
-    # Get all TIFF files
-    tif_files = glob.glob(os.path.join(input_folder, "*.tif"))
-    tif_files.extend(glob.glob(os.path.join(input_folder, "*.tiff")))
-    
-    if not tif_files:
-        print("No TIFF files found!")
-        return
-    
-    print(f"Found {len(tif_files)} TIFF files to merge into one")
-    
-    # Check if output already exists
-    if os.path.exists(output_file_path):
-        print(f"✓ Merged file already exists: {output_file_path}")
-        return
-    
-    print("Merging all files into one...")
-    
-    # Use context managers for all dataset operations
-    try:
-        # Open all datasets using context managers in a list comprehension
-        with contextlib.ExitStack() as stack:
-            datasets = [stack.enter_context(rasterio.open(file_path)) 
-                       for file_path in tif_files]
-            
-            # Get metadata from first dataset
-            meta = datasets[0].meta.copy()
-            nodata = meta.get('nodata', None)
-            
-            # Merge all files
-            mosaic, transform = merge(datasets, method='first', nodata=nodata)
-            
-            # Update metadata
-            meta.update({
-                "height": mosaic.shape[1],
-                "width": mosaic.shape[2],
-                "transform": transform,
-                "compress": "lzw"
-            })
-            
-            # Write output
-            with rasterio.open(output_file_path, "w", **meta) as dest:
-                if nodata is not None:
-                    dest.fill(nodata)
-                
-                for i in tqdm(range(mosaic.shape[0]), desc="Writing bands"):
-                    dest.write(mosaic[i], i + 1)
-        
-        print(f"✓ Successfully created merged file: {output_file_path}")
-        print(f"Final size: {mosaic.shape}")
-        
-    except Exception as e:
-        print(f"✗ Error merging files: {e}")
-        # Remove partial output file if error occurred
-        if os.path.exists(output_file_path):
-            try:
-                os.remove(output_file_path)
-                print("Removed partial output file")
-            except:
-                pass
-
-
-#%%
-import rasterio
-import numpy as np
-import glob
-import os
-from tqdm import tqdm
-from rasterio.warp import reproject, Resampling
-
-def filter_global_raster_with_multiple_lulc(global_raster_path, lulc_input_folder, output_path, target_code=186):
-    """
-    Filters a global raster using multiple LULC maps (e.g., split by latitude).
-    It explicitly warps each LULC tile to the global raster's grid before masking, 
-    fixing the shape and dtype mismatch errors.
-
-    Args:
-        global_raster_path (str): Path to the primary global raster map.
-        lulc_input_folder (str): Folder containing all the LULC raster files.
-        output_path (str): Path to save the resulting filtered raster file.
-        target_code (int): The LULC code to filter by (default is 186).
-    """
-    
-    # 1. Setup and Initialization
-    lulc_files = glob.glob(os.path.join(lulc_input_folder, "*.tif"))
-    lulc_files.extend(glob.glob(os.path.join(lulc_input_folder, "*.tiff")))
-    lulc_files.sort()
-
-    if not lulc_files:
-        print("❌ No LULC TIFF files found in the specified folder!")
-        return
-        
-    print(f"Found {len(lulc_files)} LULC files to process.")
-    
-    # Open global raster ONCE and keep the handler (src) open
-    try:
-        global_src = rasterio.open(global_raster_path)
-        global_profile = global_src.profile
-        
-        # Get nodata value and set a sensible default if missing
-        nodata_val = global_src.nodata if global_src.nodata is not None else 0
-        global_profile.update({"nodata": nodata_val, "compress": "lzw"})
-        
-        # Initialize the output array with nodata values (memory efficient)
-        filtered_data = np.full(
-            (global_profile['count'], global_profile['height'], global_profile['width']), 
-            nodata_val,
-            dtype=global_profile['dtype']
-        )
-        
-    except Exception as e:
-        print(f"❌ Error during global raster initialization: {e}")
-        if 'global_src' in locals() and not global_src.closed:
-            global_src.close()
-        return
-    
-    # 2. Iteratively Apply Masks
-    for i, lulc_file in enumerate(tqdm(lulc_files[:2], desc="Applying LULC Masks")):
-        
-        try:
-            with rasterio.open(lulc_file) as lulc_src:
-                lulc_bounds = lulc_src.bounds
-                lulc_transform = lulc_src.transform
-                lulc_crs = lulc_src.crs
-                
-                # FIX: Access the dtype using lulc_src.profile['dtype'] for the destination array
-                lulc_dtype = lulc_src.profile['dtype'] 
-                
-                # Check for misalignment
-                if global_src.crs != lulc_src.crs:
-                    print(f"\n⚠️ Warning: CRS mismatch for {os.path.basename(lulc_file)}. Reprojection is necessary.")
-                
-                # Calculate the target geometry based on the global grid
-                lulc_window = global_src.window(*lulc_bounds)
-                out_transform = global_src.window_transform(lulc_window)
-                
-                out_height = lulc_window.height
-                out_width = lulc_window.width
-
-                # Initialize a temporary array for the warped LULC data
-                # Using the correctly retrieved lulc_dtype
-                warped_lulc_data = np.empty((1, out_height, out_width), dtype=lulc_dtype)
-                
-                # WARP/REPROJECT the LULC data to match the global slice's grid
-                reproject(
-                    source=rasterio.band(lulc_src, 1), 
-                    destination=warped_lulc_data,
-                    src_transform=lulc_transform,
-                    src_crs=lulc_crs,
-                    dst_transform=out_transform,
-                    dst_crs=global_src.crs,
-                    resampling=Resampling.nearest, # Use nearest for classification data
-                    num_threads=4 
-                )
-            
-            # 3. Create the Mask and Read the Global Slice
-            current_mask = (warped_lulc_data[0] == target_code)
-            global_slice = global_src.read(window=lulc_window)
-            
-            # 4. Update the Filtered Data in place
-            row_start, row_end = lulc_window.row_off, lulc_window.row_off + lulc_window.height
-            col_start, col_end = lulc_window.col_off, lulc_window.col_off + lulc_window.width
-
-            for band_idx in range(global_slice.shape[0]):
-                global_band_slice = global_slice[band_idx]
-                
-                # Apply the mask: True (186) keeps global data, False sets nodata
-                filtered_slice = np.where(current_mask, global_band_slice, nodata_val)
-                
-                # Write the result back to the correct location in the master array
-                filtered_data[band_idx, row_start:row_end, col_start:col_end] = filtered_slice
-        
-        except Exception as e:
-            # Catch the error and continue
-            print(f"\n❌ An error occurred during processing {os.path.basename(lulc_file)}: {e}")
-            continue
-            
-    # Close the global source file
-    global_src.close()
-    
-    # 3. Finalize and Write Output
-    print("\nWriting final filtered mosaic...")
-    try:
-        with rasterio.open(output_path, "w", **global_profile) as dest:
-            dest.write(filtered_data)
-        
-        print(f"✅ Successfully created filtered global map for code {target_code} at: {output_path}")
-
-    except Exception as e:
-        print(f"❌ Error writing output file: {e}")
-
-# --- Example Usage ---
-# NOTE: Replace these placeholder paths with your actual file paths
-global_map_file = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/pyramids/ha_per_cell_10sec.tif"
-lulc_tiles_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019_latitude"
-output_result_file = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/filtered_global_map_code_186.tif"
-
-# Execute the function
-filter_global_raster_with_multiple_lulc(
-    global_map_file, 
-    lulc_tiles_folder, 
-    output_result_file, 
-    target_code=186
+# IPCC Wetlands Supplement Table 4.5 supplies ratios. Code groups match the current coastal
+# carbon method and PR #39, with codes 8 (Csa) and 26 (Dfb) assigned 0.96 as project proxies.
+BECK_GROUPS = (
+    ((1, 2, 3), MANGROVE_BGB_AGB_RATIO_TROPICAL_WET),
+    ((4, 5, 6, 7, 9), MANGROVE_BGB_AGB_RATIO_TROPICAL_DRY),
+    ((8, 11, 12, 14, 15, 26), MANGROVE_BGB_AGB_RATIO_SUBTROPICAL),
 )
+BECK_MAPPED_CODES = tuple(code for codes, _ in BECK_GROUPS for code in codes)
+BECK_SEARCH_METRES = 5000.0
+BECK_METRES_PER_CELL = 111195.0 / 120.0
+# Hamilton & Friess 2018 EQ5: AGB (t/ha) falls linearly with distance from the equator.
+MANGROVE_AGB_LAT_SLOPE_T_HA_PER_DEG = -6.4305
+MANGROVE_AGB_LAT_INTERCEPT_T_HA = 271.747
+# SOC used only when no SOC raster is supplied: Mg C/ha over the source depth (the top 1 m),
+# poleward value first and then narrower latitude bands overriding it, so the equator ends up
+# richest.
+MANGROVE_FALLBACK_SOC_POLEWARD_MG_HA = 250.0
+MANGROVE_FALLBACK_SOC_BANDS_MG_HA = ((25.0, 300.0), (20.0, 350.0), (15.0, 375.0), (10.0, 400.0))
 
 
-#%%
+def sample_beck_classes_from_band(band, band_row_start, grid_width, col, row, latitude,
+                                  search_metres=BECK_SEARCH_METRES):
+    """Sample native Beck V3 codes from a loaded latitude strip, filling NoData within 5 km.
 
-import os
-import glob
-import rasterio
-from rasterio.merge import merge
-import re
-from tqdm import tqdm
-import numpy as np
-import gc
+    Pure array arithmetic matching PR #39 (`sample_beck_classes`): samples the containing cell
+    directly, wraps longitude at the antimeridian, and for NoData (0) cells searches for the
+    nearest nonzero climate class centre within `search_metres` using local cosine-latitude
+    longitude scaling. Returns `(codes, filled_by_proximity)`.
+    """
+    col = np.asarray(col, dtype=np.float64)
+    row = np.asarray(row, dtype=np.float64)
+    latitude = np.asarray(latitude, dtype=np.float64)
+    x = np.floor(col).astype(int)
+    y = np.floor(row).astype(int)
+    band_height = band.shape[0]
+    stop = band_row_start + band_height
 
-def extract_latitude_value(filename):
-    """
-    Extract numeric latitude value from filename for proper sorting.
-    """
-    n_pattern = r'N(\d+)'
-    s_pattern = r'S(\d+)'
-    
-    match = re.search(n_pattern, filename)
-    if match:
-        return int(match.group(1))
-    
-    match = re.search(s_pattern, filename)
-    if match:
-        return -int(match.group(1))
-    
-    return 0
+    codes = band[y - band_row_start, x % grid_width].copy()
+    gaps = np.flatnonzero(codes == 0)
+    filled = np.zeros(codes.shape, dtype=bool)
+    if not gaps.size:
+        return codes, filled
 
-def get_latitude_files_sorted(input_folder):
-    """
-    Get all latitude files and sort them properly from South to North.
-    """
-    lat_files = glob.glob(os.path.join(input_folder, "*_N*.tif"))
-    lat_files.extend(glob.glob(os.path.join(input_folder, "*_S*.tif")))
-    lat_files.extend(glob.glob(os.path.join(input_folder, "*.tiff")))
-    
-    if not lat_files:
-        return []
-    
-    valid_files = []
-    for file_path in lat_files:
-        filename = os.path.basename(file_path)
-        lat_value = extract_latitude_value(filename)
-        if lat_value != 0:
-            valid_files.append((lat_value, file_path))
-    
-    valid_files.sort(key=lambda x: x[0])
-    return [file_path for _, file_path in valid_files]
+    radius = int(np.ceil(search_metres / BECK_METRES_PER_CELL))
+    scale = np.cos(np.deg2rad(latitude[gaps]))
+    width = int(np.ceil(radius / scale.min()))
+    best = np.full(gaps.size, float(search_metres), dtype=np.float64)
+    for dy in range(-radius, radius + 1):
+        yy = y[gaps] + dy
+        for dx in range(-width, width + 1):
+            xx = x[gaps] + dx
+            distance = BECK_METRES_PER_CELL * np.hypot(
+                yy + 0.5 - row[gaps], (xx + 0.5 - col[gaps]) * scale)
+            candidate = band[np.clip(yy - band_row_start, 0, band_height - 1), xx % grid_width]
+            use = (candidate > 0) & (distance <= best) & (yy >= band_row_start) & (yy < stop)
+            codes[gaps[use]] = candidate[use]
+            best[use] = distance[use]
+    filled[gaps] = codes[gaps] > 0
+    return codes, filled
 
-def merge_global_latitude_safe(input_folder, output_file_path, batch_size=2):
-    """
-    Safe version that merges latitude files in small batches to avoid memory issues.
-    """
-    lat_files = get_latitude_files_sorted(input_folder)
-    
-    if not lat_files:
-        print("No valid latitude files found!")
-        return
-    
-    print(f"Found {len(lat_files)} latitude files")
-    
-    if os.path.exists(output_file_path):
-        print(f"✓ Global map already exists: {output_file_path}")
-        return
-    
-    # Show file list
-    print("Files to process (South to North):")
-    for i, file_path in enumerate(lat_files):
-        filename = os.path.basename(file_path)
-        lat_value = extract_latitude_value(filename)
-        print(f"  {i+1:2d}. {filename} (lat: {lat_value:4d}°)")
-    
-    # If few files, merge directly
-    if len(lat_files) <= batch_size:
-        print("Merging files directly...")
-        return merge_files_directly(lat_files, output_file_path)
-    
-    print(f"Merging {len(lat_files)} files in batches of {batch_size}...")
-    
-    temp_files = []
-    temp_dir = os.path.dirname(output_file_path)
-    
-    try:
-        # Process in small batches
-        for i in range(0, len(lat_files), batch_size):
-            batch = lat_files[i:i + batch_size]
-            batch_num = i // batch_size + 1
-            total_batches = (len(lat_files) - 1) // batch_size + 1
-            
-            temp_file = os.path.join(temp_dir, f"temp_batch_{batch_num:03d}.tif")
-            temp_files.append(temp_file)
-            
-            print(f"\nProcessing batch {batch_num}/{total_batches} ({len(batch)} files)...")
-            
-            if os.path.exists(temp_file):
-                print("  Batch file exists, skipping")
-                continue
-            
-            success = merge_files_directly(batch, temp_file)
-            if not success:
-                print(f"  ✗ Failed to process batch {batch_num}")
-                return False
-            
-            # Force garbage collection
-            gc.collect()
-        
-        # Now merge all temporary batch files
-        print(f"\nMerging {len(temp_files)} batch files into final global map...")
-        success = merge_files_directly(temp_files, output_file_path)
-        
-        if success:
-            print(f"✓ Successfully created global map: {output_file_path}")
-            
-            # Clean up temporary files
-            print("Cleaning up temporary files...")
-            for temp_file in temp_files:
-                if os.path.exists(temp_file):
-                    os.remove(temp_file)
-                    print(f"  Removed: {os.path.basename(temp_file)}")
-        
-        return success
-        
-    except Exception as e:
-        print(f"✗ Error during batch processing: {e}")
-        return False
 
-def merge_files_directly(file_list, output_path):
+def calculate_mangrove_density_array(latitude_arr, soil_depth_share, precipitation_arr=None,
+                                     soc_arr=None, koppen_arr=None):
     """
-    Merge a list of files directly with memory management.
+    Vectorised mangrove total carbon density (Mg C/ha).
+
+    AGB: Hamilton & Friess (2018) EQ5 latitude regression
+        AGB (t/ha) = max(0, -6.4305 * |lat| + 271.747)
+    BGB: AGB x IPCC 2014 zone-specific ratio (0.49 tropical wet, 0.29 tropical
+         dry, 0.96 subtropical). When koppen_arr is provided, Beck V3 classes
+         mapped in BECK_GROUPS take priority, with NoData (0) and unmapped
+         nonzero classes falling back to latitude (0.49 for |lat| < 23.5 deg,
+         0.96 elsewhere). When koppen_arr is None and precipitation_arr is
+         provided, legacy precipitation threshold applies.
+    SOC: from soc_arr (Sanderman 2018 raster, 0-100 cm) when provided; otherwise a
+         latitude step function for the top 1 m, 400 down to 250 Mg C/ha by zone.
+         Either is multiplied by soil_depth_share, the configured depth over the
+         source depth (0.3 for 30 of 100 cm).
     """
-    if len(file_list) == 1:
-        # Just copy the single file
-        try:
-            print(f"  Copying single file...")
-            with rasterio.open(file_list[0]) as src:
-                data = src.read()
-                meta = src.meta.copy()
-            
-            with rasterio.open(output_path, "w", **meta) as dest:
-                dest.write(data)
-            print(f"  ✓ Copied: {os.path.basename(file_list[0])}")
-            return True
-        except Exception as e:
-            print(f"  ✗ Error copying file: {e}")
-            return False
-    
-    datasets = []
-    try:
-        # Open all datasets
-        print(f"  Opening {len(file_list)} files...")
-        for file_path in file_list:
-            try:
-                datasets.append(rasterio.open(file_path))
-            except Exception as e:
-                print(f"  ✗ Error opening {os.path.basename(file_path)}: {e}")
-                continue
-        
-        if not datasets:
-            print("  ✗ No valid datasets to merge")
-            return False
-        
-        # Get metadata
-        meta = datasets[0].meta.copy()
-        nodata = meta.get('nodata', None)
-        
-        # Merge files
-        print("  Merging files...")
-        mosaic, transform = merge(
-            datasets,
-            method='first',
-            nodata=nodata
+    lat_abs = np.abs(latitude_arr).astype(np.float64)
+    agb_t_per_ha = np.maximum(
+        0.0, MANGROVE_AGB_LAT_SLOPE_T_HA_PER_DEG * lat_abs + MANGROVE_AGB_LAT_INTERCEPT_T_HA)
+
+    is_tropical = lat_abs < MANGROVE_TROPICAL_LAT_THRESHOLD
+    if koppen_arr is None and precipitation_arr is not None:
+        is_wet = precipitation_arr > MANGROVE_TROPICAL_WET_PRECIP_THRESHOLD_MM
+        bgb_ratio = np.where(
+            is_tropical & is_wet, MANGROVE_BGB_AGB_RATIO_TROPICAL_WET,
+            np.where(is_tropical & ~is_wet, MANGROVE_BGB_AGB_RATIO_TROPICAL_DRY,
+                     MANGROVE_BGB_AGB_RATIO_SUBTROPICAL),
         )
-        
-        # Update metadata
-        meta.update({
-            "height": mosaic.shape[1],
-            "width": mosaic.shape[2],
-            "transform": transform,
-            "compress": "lzw",
-            "nodata": nodata
-        })
-        
-        # Write output
-        print("  Writing output...")
-        with rasterio.open(output_path, "w", **meta) as dest:
-            if nodata is not None:
-                dest.fill(nodata)
-            
-            for i in tqdm(range(mosaic.shape[0]), desc="    Writing bands", leave=False):
-                dest.write(mosaic[i], i + 1)
-        
-        print(f"  ✓ Created: {os.path.basename(output_path)}")
-        print(f"    Size: {mosaic.shape}")
-        
-        # Calculate coverage
-        if nodata is not None:
-            total_pixels = mosaic[0].size
-            valid_pixels = np.sum(mosaic[0] != nodata)
-            coverage = (valid_pixels / total_pixels) * 100
-            print(f"    Coverage: {coverage:.1f}%")
-        
-        return True
-        
-    except Exception as e:
-        print(f"  ✗ Error merging files: {e}")
-        return False
-    
-    finally:
-        # Close all datasets and clean up memory
-        for ds in datasets:
-            if not ds.closed:
-                ds.close()
-        datasets.clear()
-        gc.collect()
+    else:
+        bgb_ratio = np.where(
+            is_tropical, MANGROVE_BGB_AGB_RATIO_TROPICAL_WET,
+            MANGROVE_BGB_AGB_RATIO_SUBTROPICAL,
+        )
 
-def create_global_map_step_by_step(input_folder, output_file_path):
+    if koppen_arr is not None:
+        for classes, ratio in BECK_GROUPS:
+            bgb_ratio = np.where(np.isin(koppen_arr, classes), ratio, bgb_ratio)
+
+    bgb_t_per_ha = agb_t_per_ha * bgb_ratio
+    agb_c = agb_t_per_ha * MANGROVE_AGB_TO_C
+    bgb_c = bgb_t_per_ha * MANGROVE_BGB_TO_C
+
+    if soc_arr is not None:
+        soc = soc_arr.astype(np.float64)
+    else:
+        soc = np.full_like(lat_abs, MANGROVE_FALLBACK_SOC_POLEWARD_MG_HA, dtype=np.float64)
+        for lat_below, soc_mg_per_ha in MANGROVE_FALLBACK_SOC_BANDS_MG_HA:
+            soc = np.where(lat_abs < lat_below, soc_mg_per_ha, soc)
+    soc = soc * soil_depth_share
+
+    return {
+        'agb_c_mg_per_ha':   agb_c,
+        'bgb_c_mg_per_ha':   bgb_c,
+        'soil_c_mg_per_ha':  soc,
+        'total_c_mg_per_ha': agb_c + bgb_c + soc,
+    }
+
+
+# Salt marsh (Chmura 2003 AGB + 2.5 BGB ratio + Maxwell 2024 MarSOC)
+SALT_MARSH_AGB_MEDIAN_T_HA = 5.0
+SALT_MARSH_BGB_AGB_RATIO = 2.5
+SALT_MARSH_AGB_TO_C = 0.45
+SALT_MARSH_BGB_TO_C = 0.41
+SALT_MARSH_TROPICAL_BOOST_LAT = 25.0
+SALT_MARSH_TROPICAL_BOOST_FACTOR = 1.2
+# Salt-marsh SOC requires native 0-30 cm Maxwell v2 input (no latitude fallback).
+
+
+def calculate_salt_marsh_density_array(latitude_arr, soil_depth_share=1.0, soc_arr=None):
+    """Vectorised salt marsh carbon density (Mg C/ha) using native 0-30 cm Maxwell v2 SOC.
+
+    Enforces soil_depth_share == 1.0, exact shape match with latitude_arr, and rejects
+    missing soc_arr, +/-inf, or negative finite SOC. Preserves finite 0.0 and NaN missingness.
     """
-    Alternative approach: Build global map step by step, merging one file at a time.
-    This is the most memory-efficient method.
+    if soc_arr is None:
+        raise ValueError(
+            'Maxwell v2 native 0-30 cm salt-marsh SOC array is required; '
+            'latitude-band fallback is disabled.')
+    if float(soil_depth_share) != 1.0:
+        raise ValueError(
+            f'Native 0-30 cm Maxwell v2 salt-marsh SOC requires soil_depth_share == 1.0, '
+            f'got {soil_depth_share!r}.')
+
+    lat_abs = np.abs(np.asarray(latitude_arr, dtype=np.float64))
+    soc = np.asarray(soc_arr, dtype=np.float64)
+    if soc.shape != lat_abs.shape:
+        raise ValueError(f'Salt-marsh soc_arr shape {soc.shape} != latitude_arr shape {lat_abs.shape}.')
+    if np.isinf(soc).any():
+        raise ValueError('Salt-marsh SOC contains +/-inf values.')
+    finite = np.isfinite(soc)
+    if (finite & (soc < 0.0)).any():
+        raise ValueError('Salt-marsh SOC contains negative finite values.')
+
+    agb_t_per_ha = np.where(
+        lat_abs < SALT_MARSH_TROPICAL_BOOST_LAT,
+        SALT_MARSH_AGB_MEDIAN_T_HA * SALT_MARSH_TROPICAL_BOOST_FACTOR,
+        SALT_MARSH_AGB_MEDIAN_T_HA,
+    ).astype(np.float64)
+    bgb_t_per_ha = agb_t_per_ha * SALT_MARSH_BGB_AGB_RATIO
+    agb_c = agb_t_per_ha * SALT_MARSH_AGB_TO_C
+    bgb_c = bgb_t_per_ha * SALT_MARSH_BGB_TO_C
+
+    return {
+        'agb_c_mg_per_ha': agb_c,
+        'bgb_c_mg_per_ha': bgb_c,
+        'soil_c_mg_per_ha': soc,
+        'total_c_mg_per_ha': agb_c + bgb_c + soc,
+    }
+
+def seagrass_pool_densities(biomass_c_mg_per_ha, agb_fraction, soil_c_mg_per_ha):
+    """Per-pool seagrass carbon density (Mg C/ha), one value for every mapped pixel.
+
+    The extent is a presence map with no genus or meadow type, so one biomass density is split
+    above and below ground by `agb_fraction`, and soil is one density for the configured depth.
     """
-    lat_files = get_latitude_files_sorted(input_folder)
-    
-    if not lat_files:
-        print("No valid latitude files found!")
-        return
-    
-    print(f"Found {len(lat_files)} latitude files")
-    
-    if os.path.exists(output_file_path):
-        print(f"✓ Global map already exists: {output_file_path}")
-        return
-    
-    # Start with first file
-    print("Building global map step by step...")
-    current_temp = os.path.join(os.path.dirname(output_file_path), "temp_current.tif")
-    
-    try:
-        # Copy first file as starting point
-        print(f"Step 1/{(len(lat_files)*2)-1}: Starting with {os.path.basename(lat_files[0])}")
-        with rasterio.open(lat_files[0]) as src:
-            data = src.read()
-            meta = src.meta.copy()
-        
-        with rasterio.open(current_temp, "w", **meta) as dest:
-            dest.write(data)
-        
-        # Merge remaining files one by one
-        for i, file_path in enumerate(lat_files[1:], 2):
-            print(f"Step {i}/{(len(lat_files)*2)-1}: Merging {os.path.basename(file_path)}")
-            
-            next_temp = os.path.join(os.path.dirname(output_file_path), f"temp_next_{i}.tif")
-            
-            datasets = []
-            try:
-                datasets.append(rasterio.open(current_temp))
-                datasets.append(rasterio.open(file_path))
-                
-                mosaic, transform = merge(datasets, method='first')
-                
-                meta = datasets[0].meta.copy()
-                nodata = meta.get('nodata')
-                meta.update({
-                    "height": mosaic.shape[1],
-                    "width": mosaic.shape[2],
-                    "transform": transform,
-                    "compress": "lzw",
-                    "nodata": nodata
-                })
-                
-                with rasterio.open(next_temp, "w", **meta) as dest:
-                    if nodata is not None:
-                        dest.fill(nodata)
-                    for band_idx in range(mosaic.shape[0]):
-                        dest.write(mosaic[band_idx], band_idx + 1)
-                
-                # Update current temp file
-                if os.path.exists(current_temp):
-                    os.remove(current_temp)
-                current_temp = next_temp
-                
-                print(f"  ✓ Progress: {i-1}/{len(lat_files)} files merged")
-                
-            finally:
-                for ds in datasets:
-                    if not ds.closed:
-                        ds.close()
-                gc.collect()
-        
-        # Rename final temp file to output
-        os.rename(current_temp, output_file_path)
-        print(f"✓ Successfully created global map: {output_file_path}")
-        
-    except Exception as e:
-        print(f"✗ Error during step-by-step merge: {e}")
-        # Clean up temporary files
-        for temp_file in glob.glob(os.path.join(os.path.dirname(output_file_path), "temp_*.tif")):
-            if os.path.exists(temp_file):
-                os.remove(temp_file)
+    agb = biomass_c_mg_per_ha * agb_fraction
+    bgb = biomass_c_mg_per_ha * (1.0 - agb_fraction)
+    return {
+        'agb_c_mg_per_ha':   agb,
+        'bgb_c_mg_per_ha':   bgb,
+        'soil_c_mg_per_ha':  soil_c_mg_per_ha,
+        'total_c_mg_per_ha': agb + bgb + soil_c_mg_per_ha,
+    }
 
 
-# Usage
-if __name__ == "__main__":
-    input_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019_latitude"
-    lulc_tiles_folder = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019_latitude"
-    output_file = "/Users/long/Library/CloudStorage/GoogleDrive-yxlong@umn.edu/Shared drives/NatCapTEEMs/Files/base_data/submissions/coastal_carbon/GWL_2019.tif"
-    
-    # Create output directory if needed
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
-    
-    # Method 1: Direct merge (for smaller datasets)
-    merge_global_latitude_safe(input_folder, output_file)
-    
-    # Method 2: Safe batch merge (for larger datasets or if you get memory errors)
-    # merge_global_latitude_safe(input_folder, output_file, batch_size=3)
+# ============================================================================
+# Column conventions
+# ============================================================================
+
+def stock_columns(ecosystem):
+    """The four per-pool stock columns this module writes for an ecosystem, in write order (Mg C)."""
+    return [f'{ecosystem}_agb_c_total_mg', f'{ecosystem}_bgb_c_total_mg',
+            f'{ecosystem}_soil_c_total_mg', f'{ecosystem}_total_c_stock_mg']
 
 
+def stock_to_value_columns(ecosystem):
+    """Stock column -> storage-value column, in write order; the last pair is the ecosystem total.
 
-
-
-
-
-
-
-
-
-
-
-
-
-#%%
-
-
-from osgeo import gdal
-import glob
-import os
-
-def merge_rasters_direct(input_folder, output_path):
-    # Find all TIFF files
-    tif_files = glob.glob(os.path.join(input_folder, "*.tif"))
-    
-    # Use gdal_merge.py functionality
-    gdal.Warp(output_path, tif_files[:10], format="GTiff")
-    
-    print(f"Merged raster saved to: {output_path}")
-
-merge_rasters_direct(input_folder, output_path)
-
-#%%
-
-import os
-import glob
-import rasterio
-from rasterio.merge import merge
-from tqdm import tqdm
-import gc
-import numpy as np # Needed for nodata fill
-
-def merge_tif_files(input_folder, output_path):
+    The ecosystem's own total drops the pool word (`mangrove_storage_value`), because that is
+    the column gep_calculation sums across ecosystems.
     """
-    Merge TIFF files sequentially using rasterio.merge for minimal memory usage,
-    and correctly updating the mosaic and metadata in each step.
-    This also aims to minimize the final output file size by ensuring the merge
-    correctly calculates the minimal bounding box.
+    agb, bgb, soil, total = stock_columns(ecosystem)
+    return {agb: f'{ecosystem}_agb_storage_value',
+            bgb: f'{ecosystem}_bgb_storage_value',
+            soil: f'{ecosystem}_soil_storage_value',
+            total: f'{ecosystem}_storage_value'}
+
+
+# ============================================================================
+# Per-pixel stock, accumulated per region
+# ============================================================================
+
+def pixel_stock_sums(coverage_block, region_id_block, ha_per_cell_block, latitude_block,
+                     density_func, n_region_ids, extras=None):
+    """Per-region carbon stock (Mg C) contributed by one block of pixels.
+
+    Density is evaluated at each pixel's latitude -- plus whatever extra per-pixel rasters the
+    ecosystem's density function takes -- multiplied by the hectares of habitat in the pixel, and
+    accumulated into the region the pixel falls in. A pixel counts only where the habitat covers
+    some of it, a region id is present, and the cell has area. A NaN soil density (a nodata pixel
+    inside an external SOC raster) contributes zero instead of poisoning its region's total.
+
+    coverage_block is the share of each cell the habitat covers, in [0, 1]. A 0/1 mask is the
+    special case where a cell the habitat merely touches counts whole, which for a habitat about
+    one cell wide roughly doubles its extent.
+
+    Returns a dict keyed 'agb', 'bgb', 'soil', 'total', each a float array of length
+    n_region_ids indexed by region id.
     """
-    tif_files = glob.glob(os.path.join(input_folder, "*.tif"))
-    tif_files.extend(glob.glob(os.path.join(input_folder, "*.tiff")))
+    valid = (coverage_block > 0) & (region_id_block > 0) & (ha_per_cell_block > 0)
+    densities = density_func(latitude_block, **(extras or {}))
 
-    if not tif_files:
-        print("No TIFF files found!")
-        return
+    ha_valid = ha_per_cell_block[valid] * coverage_block[valid]
+    region_valid = region_id_block[valid].astype(np.int64)
+    agb_pixels = ha_valid * densities['agb_c_mg_per_ha'][valid]
+    bgb_pixels = ha_valid * densities['bgb_c_mg_per_ha'][valid]
+    soil_pixels = ha_valid * np.nan_to_num(densities['soil_c_mg_per_ha'][valid], nan=0.0)
 
-    # Sort files to ensure deterministic merging order
-    tif_files.sort()
-
-    print(f"Found {len(tif_files)} TIFF files")
-    print("Processing files sequentially...")
-
-    # --- Initialization ---
-    first_file = tif_files[0]
-    print(f"Starting with: {os.path.basename(first_file)}")
-
-    # Store the list of datasets to be merged, starting with the first one
-    # Note: We open the file here and keep the dataset open for the initial meta/transform
-    datasets_to_merge = []
-    try:
-        # Open and keep the first dataset
-        first_src = rasterio.open(first_file)
-        datasets_to_merge.append(first_src)
-        current_meta = first_src.meta.copy()
-        current_nodata = current_meta.get('nodata', None)
-    except Exception as e:
-        print(f"Error opening initial file {first_file}: {e}")
-        return
-
-    # --- Sequential Merging ---
-    # Process remaining files one by one
-    for i, file in enumerate(tqdm(tif_files[1:9], desc="Merging files")): # Loop over ALL remaining files
-        try:
-            # Open the new dataset and add it to the list
-            new_src = rasterio.open(file)
-            datasets_to_merge.append(new_src)
-
-            # --- Perform Merge (The critical step) ---
-            # Using merge() on the list of datasets correctly calculates the union
-            # of all extents up to this point and creates the combined array.
-            # This is the most robust way to manage the extent growth.
-            mosaic, out_transform = merge(
-                datasets_to_merge,
-                method='first', # Or 'max', 'min', 'mean', 'last' - 'first' is common for simple mosaics
-                nodata=current_nodata
-            )
-
-            # Important: Close the dataset that was just merged, to free memory
-            # The list 'datasets_to_merge' keeps the *references* to the datasets
-            # which can hold memory, but the largest memory consumer is the 'mosaic' array itself.
-            # We only keep the list of open sources for the next merge iteration.
-            # To be truly memory efficient, we must use a different approach (e.g., VRT and then gdal_translate)
-            # but sticking to your current rasterio.merge approach:
-
-            # Note: The *most* memory efficient way would be to write the current mosaic to a temporary file
-            # and use that temporary file as the base for the next merge.
-            # Sticking to the in-memory array for simplicity:
-
-            current_mosaic = mosaic
-            current_transform = out_transform
-
-            # Force cleanup (Crucial for memory-efficient iteration)
-            del mosaic
-            gc.collect()
-
-        except Exception as e:
-            print(f"Error merging {os.path.basename(file)}: {e}")
-            # Ensure the problematic file is closed if it was opened
-            if 'new_src' in locals() and not new_src.closed:
-                new_src.close()
-            continue
-
-        # Print progress every 50 files
-        if (i + 1) % 50 == 0:
-            print(f"Processed {i + 2}/{len(tif_files)} files")
-
-    # Ensure all source files are closed before final write
-    for src in datasets_to_merge:
-        src.close()
-    
-    # --- Finalize and Write Output ---
-    if 'current_mosaic' not in locals():
-        print("Error: Merging failed or only one file was found.")
-        return
-
-    # Update final metadata
-    current_meta.update({
-        "height": current_mosaic.shape[1],
-        "width": current_mosaic.shape[2],
-        "transform": current_transform,
-        # Set compression to reduce file size (LZW is lossless and standard)
-        "compress": "lzw"
-    })
-    
-    # Write final output
-    print("Writing final output...")
-    try:
-        with rasterio.open(output_path, "w", **current_meta) as dest:
-            # Write 'nodata' value to areas not covered by any input data.
-            # This is essential for a clean mosaic.
-            if current_nodata is not None:
-                 # Fill any unwritten areas with the nodata value
-                 # In many cases, merge() does this, but it's a good safety step
-                 # if the initial array wasn't fully filled.
-                 dest.fill(current_nodata) 
-
-            for i in tqdm(range(current_mosaic.shape[0]), desc="Writing bands"):
-                # Use current_mosaic.astype(current_meta['dtype']) if data type issues arise
-                dest.write(current_mosaic[i], i + 1)
-        
-        print(f"Successfully merged {len(tif_files)} files to: {output_path}")
-        print(f"Final output size: {current_mosaic.shape}")
-
-    except Exception as e:
-        print(f"Error writing output file: {e}")
+    return {
+        'agb': np.bincount(region_valid, weights=agb_pixels, minlength=n_region_ids),
+        'bgb': np.bincount(region_valid, weights=bgb_pixels, minlength=n_region_ids),
+        'soil': np.bincount(region_valid, weights=soil_pixels, minlength=n_region_ids),
+        'total': np.bincount(region_valid, weights=agb_pixels + bgb_pixels + soil_pixels,
+                             minlength=n_region_ids),
+    }
 
 
+def habitat_ha_without_input(coverage_block, region_id_block, ha_per_cell_block, input_block):
+    """Hectares of counted habitat where an external raster holds no value (NaN).
 
-
-#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-#%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-def convert_uint_to_float_raster(
-        input_path,
-        output_path,
-        scale_factor=0.1,
-        compress="lzw"
-):
+    This diagnostic reports input coverage only. The calling task determines how missing
+    inputs affect carbon stocks and completeness.
     """
-    Read unsigned integer GeoTIFF, scale values, and write as float32 GeoTIFF.
+    missing = ((coverage_block > 0) & (region_id_block > 0) & (ha_per_cell_block > 0)
+               & np.isnan(input_block))
+    return float((ha_per_cell_block[missing] * coverage_block[missing]).sum())
 
-    Parameters
-    ----------
-    input_path : str
-        Path to the input uint raster.
-    output_path : str
-        Path to save the output float32 raster.
-    scale_factor : float
-        The multiplier to scale the values (e.g., 0.1).
-    compress : str
-        Compression method for output (default: 'lzw').
+
+def covering_window_bounds(bounds, transform, height, width):
+    """Floor-start / ceil-end integer pixel window guaranteed to cover `bounds` on a north-up grid.
+
+    Returns `(col_start, row_start, n_cols, n_rows)` bounded strictly to `[0, width]` and
+    `[0, height]`, or `None` if `bounds` does not intersect the raster extent.
     """
-    with rasterio.open(input_path) as src:
-        profile = src.profile.copy()
-        dtype = np.dtype(src.dtypes[0])
-
-        if not np.issubdtype(dtype, np.unsignedinteger):
-            raise ValueError("Input raster must have unsigned integer dtype.")
-
-        # Determine nodata value
-        nodata = src.nodata if src.nodata is not None else np.iinfo(dtype).max
-
-        # Update output profile
-        profile.update({
-            "dtype": "float32",
-            "nodata": np.nan,
-            "compress": compress
-        })
-
-        with rasterio.open(output_path, "w", **profile) as dst:
-            windows = list(src.block_windows(1))
-
-            for idx, window in tqdm(windows, desc="Scaling raster blocks"):
-                block = src.read(1, window=window)
-                block = np.where(block == nodata, np.nan, block)
-                block_scaled = block * scale_factor
-                dst.write(block_scaled.astype("float32"), 1, window=window)
-
-    gc.collect()
-    print(f"Saved scaled float32 raster to: {output_path}")
+    if transform.b != 0 or transform.d != 0 or transform.a <= 0 or transform.e >= 0:
+        raise ValueError('covering_window_bounds requires an unrotated north-up transform.')
+    left, bottom, right, top = bounds
+    if left >= right or bottom >= top:
+        return None
+    col_start = max(0, int(math.floor((left - transform.c) / transform.a)))
+    col_stop = min(int(width), int(math.ceil((right - transform.c) / transform.a)))
+    row_start = max(0, int(math.floor((top - transform.f) / transform.e)))
+    row_stop = min(int(height), int(math.ceil((bottom - transform.f) / transform.e)))
+    if col_start >= col_stop or row_start >= row_stop:
+        return None
+    return col_start, row_start, col_stop - col_start, row_stop - row_start
 
 
-def combine_two_float_rasters(
-    raster1_path,
-    raster2_path,
-    out_path,
-    operation=lambda a, b: a + b,  # Default operation: addition
-    fill_value=np.nan,
-    compress="lzw"
-):
-    """
-    Combine two float32 raster maps using a specified operation (e.g., addition),
-    handle fill values, and write the result to a new raster file.
+def exact_tile_coverage(geoms, sindex, win_transform, n_rows, n_cols):
+    """Compute exact planar polygon-cell intersection fractions on one north-up tile."""
+    if (win_transform.b != 0 or win_transform.d != 0
+            or win_transform.a <= 0 or win_transform.e >= 0):
+        raise ValueError(
+            'Exact coverage requires an unrotated north-up affine transform '
+            '(b == 0, d == 0, a > 0, e < 0).')
 
-    Parameters
-    ----------
-    raster1_path : str
-        Path to the first input raster.
-    raster2_path : str
-        Path to the second input raster.
-    out_path : str
-        Path to the output raster file.
-    operation : callable
-        A function that takes two arrays and returns their combination (default: addition).
-    fill_value : float
-        NoData value to ignore in computations (default: np.nan).
-    compress : str
-        Compression method for the output raster (default: 'lzw').
-    """
-    with rasterio.open(raster1_path) as src1, rasterio.open(raster2_path) as src2:
-        if src1.shape != src2.shape:
-            raise ValueError("Input rasters must have the same dimensions.")
+    pixel_width = abs(win_transform.a)
+    pixel_height = abs(win_transform.e)
+    cell_area = pixel_width * pixel_height
+    minx = win_transform.c
+    maxy = win_transform.f
+    maxx = minx + n_cols * pixel_width
+    miny = maxy - n_rows * pixel_height
+    tile_bounds = (minx, miny, maxx, maxy)
 
-        profile = src1.profile.copy()
-        profile.update({
-            "dtype": "float32",
-            "nodata": fill_value,
-            "compress": compress
-        })
+    coverage = np.zeros((n_rows, n_cols), dtype='float32')
+    candidate_ids = list(sindex.intersection(tile_bounds))
+    if not candidate_ids:
+        return coverage
 
-        with rasterio.open(out_path, "w", **profile) as dst:
-            windows = list(src1.block_windows(1))
-
-            for _, window in tqdm(windows, desc="Combining raster blocks"):
-                b1 = src1.read(1, window=window)
-                b2 = src2.read(1, window=window)
-
-                mask1 = np.isnan(b1) if np.isnan(fill_value) else (b1 == fill_value)
-                mask2 = np.isnan(b2) if np.isnan(fill_value) else (b2 == fill_value)
-
-                b1_clean = np.where(mask1, 0, b1)
-                b2_clean = np.where(mask2, 0, b2)
-
-                del b1, b2
-                gc.collect()
-
-                combined = operation(b1_clean, b2_clean)
-                combined[mask1 & mask2] = fill_value
-
-                del mask1, mask2, b1_clean, b2_clean
-                gc.collect()
-
-                dst.write(combined.astype("float32"), 1, window=window)
-
-                # Explicit memory cleanup
-                gc.collect()
-
-    gc.collect()
-    print(f"Combined raster saved to: {out_path}")
-
-
-
-def reproject_raster(
-    input_path,
-    reference_path,
-    output_path,
-    compress="lzw",
-    chunks={"x": 1024, "y": 1024},
-    overwrite=False
-    ):
-    """
-    Reproject a raster to match the CRS, resolution, and extent of a reference raster.
-
-    Parameters
-    ----------
-    input_path : str
-        Path to the raster to reproject.
-    reference_path : str
-        Path to the reference raster.
-    output_path : str
-        Path to save the reprojected raster.
-    compress : str
-        Compression method for output (default: 'lzw').
-    chunks : dict
-        Chunk size for Dask loading (default: {"x": 1024, "y": 1024}).
-    overwrite : bool
-        Whether to overwrite an existing file.
-    """
-    if os.path.exists(output_path) and not overwrite:
-        raise FileExistsError(f"{output_path} exists. Use overwrite=True to replace it.")
-
-    ref = rxr.open_rasterio(reference_path, masked=True, chunks=chunks).squeeze("band", drop=True)
-    target = rxr.open_rasterio(input_path, masked=True, chunks=chunks).squeeze("band", drop=True)
-
-    reprojected = target.rio.reproject_match(ref)
-
-    reprojected.rio.to_raster(
-        output_path,
-        compress=compress,
-        tiled=True,
-        blockxsize=256,
-        blockysize=256
+    local = shapely.intersection(
+        shapely.union_all(geoms[candidate_ids]), box(*tile_bounds)
     )
+    if local.is_empty or shapely.area(local) == 0:
+        return coverage
 
-    print(f"Reprojected raster saved to: {output_path}")
-    del ref, target, reprojected
-    gc.collect()
+    for part in shapely.get_parts(local):
+        p_minx, p_miny, p_maxx, p_maxy = shapely.bounds(part)
+        col_min_coord = (p_minx - win_transform.c) / pixel_width
+        col_max_coord = (p_maxx - win_transform.c) / pixel_width
+        row_min_coord = (win_transform.f - p_maxy) / pixel_height
+        row_max_coord = (win_transform.f - p_miny) / pixel_height
 
-
-def stack_layers_to_csv(
-    group_layer1_path,
-    group_layer2_path,
-    value_layer_path,
-    output_path="stacked_summary.csv",
-    num_slices=100,
-    group1_name="group1",
-    group2_name="group2",
-    value_name="value"
-):
-    """
-    Stack three raster layers, summarize the third by grouping over the first two, and write to CSV.
-
-    Parameters
-    ----------
-    group_layer1_path : str
-        Path to the first grouping raster layer.
-    group_layer2_path : str
-        Path to the second grouping raster layer.
-    value_layer_path : str
-        Path to the value raster layer to be summarized.
-    output_path : str
-        Output CSV file path.
-    num_slices : int
-        Number of vertical slices to process in chunks.
-    group1_name : str
-        Column name for the first group layer.
-    group2_name : str
-        Column name for the second group layer.
-    value_name : str
-        Column name for the value layer.
-    """
-    print("Loading raster layers...")
-    layer1 = rxr.open_rasterio(group_layer1_path, masked=True, chunks={"x": 1024, "y": 1024}).squeeze("band")
-    layer2 = rxr.open_rasterio(group_layer2_path, masked=True, chunks={"x": 1024, "y": 1024}).squeeze("band")
-    layer3 = rxr.open_rasterio(value_layer_path, masked=True, chunks={"x": 1024, "y": 1024}).squeeze("band")
-    gc.collect()
-
-    layers = [layer1, layer2, layer3]
-    layer_names = [group1_name, group2_name, value_name]
-    group_cols = layer_names[:-1]
-    value_col = layer_names[-1]
-
-    total_width = layer1.sizes["x"]
-    step = total_width // num_slices
-    dfs = []
-
-    print("Processing raster slices...")
-    for i in tqdm(range(num_slices), desc="Slicing and summarizing"):
-        x_start = i * step
-        x_end = (i + 1) * step if i < (num_slices - 1) else total_width
-
-        try:
-            sliced_layers = [layer.isel(x=slice(x_start, x_end)) for layer in layers]
-            flattened = [sl.values.reshape(-1).astype("float32") for sl in sliced_layers]
-
-            if len(set(arr.shape[0] for arr in flattened)) != 1:
-                print(f"Skipping slice {i + 1} due to shape mismatch.")
-                continue
-
-            stacked = da.stack(flattened, axis=1)
-            df = dd.from_dask_array(stacked, columns=layer_names)
-            df_pd = df.compute().dropna(subset=group_cols + [value_col])
-
-            if df_pd.empty:
-                continue
-
-            summary = df_pd.groupby(group_cols)[value_col].agg(
-                mean="mean",
-                min="min",
-                max="max",
-                count="count"
-            ).reset_index()
-
-            dfs.append(summary)
-            del df_pd, summary, df, stacked, flattened
-            gc.collect()
-
-        except Exception as e:
-            print(f"Slice {i + 1} failed: {e}")
+        row_start = max(0, int(np.floor(row_min_coord)) - 1)
+        row_stop = min(n_rows, int(np.ceil(row_max_coord)) + 2)
+        col_start = max(0, int(np.floor(col_min_coord)) - 1)
+        col_stop = min(n_cols, int(np.ceil(col_max_coord)) + 2)
+        if row_start >= row_stop or col_start >= col_stop:
             continue
 
-    if dfs:
-        final = pd.concat(dfs)
-        final["weighted_sum"] = final["mean"] * final["count"]
-        final_summary = (
-            final.groupby(group_cols, as_index=False)
-            .agg({
-                "weighted_sum": "sum",
-                "count": "sum",
-                "min": "min",
-                "max": "max"
-            })
+        candidate_rows, candidate_cols = np.meshgrid(
+            np.arange(row_start, row_stop),
+            np.arange(col_start, col_stop),
+            indexing='ij',
         )
+        x0 = win_transform.c + candidate_cols * win_transform.a
+        x1 = win_transform.c + (candidate_cols + 1) * win_transform.a
+        y0 = win_transform.f + candidate_rows * win_transform.e
+        y1 = win_transform.f + (candidate_rows + 1) * win_transform.e
+        cells = shapely.box(
+            np.minimum(x0, x1), np.minimum(y0, y1),
+            np.maximum(x0, x1), np.maximum(y0, y1),
+        ).ravel()
+        flat_rows = candidate_rows.ravel()
+        flat_cols = candidate_cols.ravel()
 
-        # Calculate final weighted mean
-        final_summary["mean"] = final_summary["weighted_sum"] / final_summary["count"]
+        shapely.prepare(part)
+        full = np.asarray(shapely.covers(part, cells), dtype=bool)
+        values = np.zeros(len(cells), dtype='float32')
+        values[full] = 1.0
 
-        # Clean up and reorder
-        final_summary = final_summary[[group1_name, group2_name, "mean", "min", "max", "count"]]
-        final_summary = final_summary.rename(columns={
-            "mean": f"{value_col}_mean",
-            "min": f"{value_col}_min",
-            "max": f"{value_col}_max",
-            "count": f"{value_col}_count"
+        edge = ~full
+        if edge.any():
+            edge_intersects = edge & np.asarray(
+                shapely.intersects(part, cells), dtype=bool
+            )
+        else:
+            edge_intersects = edge
+        if edge_intersects.any():
+            clipped = shapely.area(
+                shapely.intersection(cells[edge_intersects], part)
+            )
+            values[edge_intersects] = np.clip(
+                clipped / cell_area, 0.0, 1.0
+            ).astype('float32')
+
+        np.add.at(coverage, (flat_rows, flat_cols), values)
+
+    return np.clip(coverage, 0.0, 1.0)
+
+
+# Floating-point polygon-clipping roundoff tolerance (distinct from real unsupported slivers).
+PARTITION_ROUNDOFF_TOL = 1e-9
+PARTITION_OVERLAP_ERROR_TOL = 1e-6
+
+
+def exact_parent_cell_soil_partition(
+    cell_marsh_geom,
+    target_ha_cell,
+    mx_sub_arr,
+    mx_sub_transform,
+):
+    """Partition one parent 10-arc-second cell's exact marsh polygon over intersecting 30 m Maxwell pixels.
+
+    Raises ValueError if total pixel-intersection weights exceed 1 + 1e-6 (detecting overlap
+    errors rather than silently rescaling). Snaps only float64 roundoff <= 1e-9 to 1.0 so any
+    substantive unsupported sliver remains unsupported and marks completeness False.
+    """
+    if cell_marsh_geom is None or cell_marsh_geom.is_empty or target_ha_cell <= 0.0:
+        return 0.0, 0.0, 0.0
+    marsh_area = float(shapely.area(cell_marsh_geom))
+    if marsh_area <= 0.0:
+        return 0.0, 0.0, 0.0
+    if mx_sub_arr is None or mx_sub_arr.size == 0:
+        return 0.0, float(target_ha_cell), 0.0
+
+    soc = np.asarray(mx_sub_arr, dtype=np.float64)
+    if np.isinf(soc).any():
+        raise ValueError('Salt-marsh SOC contains +/-inf values.')
+    finite = np.isfinite(soc)
+    if (finite & (soc < 0.0)).any():
+        raise ValueError('Salt-marsh SOC contains negative finite values.')
+    if not finite.any():
+        return 0.0, float(target_ha_cell), 0.0
+
+    rr, cc = np.nonzero(finite)
+    x0 = mx_sub_transform.c + cc * mx_sub_transform.a
+    x1 = x0 + mx_sub_transform.a
+    y0 = mx_sub_transform.f + rr * mx_sub_transform.e
+    y1 = y0 + mx_sub_transform.e
+    px_boxes = shapely.box(
+        np.minimum(x0, x1), np.minimum(y0, y1),
+        np.maximum(x0, x1), np.maximum(y0, y1),
+    )
+    shapely.prepare(cell_marsh_geom)
+    hits = np.asarray(shapely.intersects(cell_marsh_geom, px_boxes), dtype=bool)
+    if not hits.any():
+        return 0.0, float(target_ha_cell), 0.0
+
+    hit_areas = shapely.area(shapely.intersection(px_boxes[hits], cell_marsh_geom))
+    weights = hit_areas / marsh_area
+    w_sum = float(weights.sum())
+    if w_sum > 1.0 + PARTITION_OVERLAP_ERROR_TOL:
+        raise ValueError(
+            f'Intersecting pixel weights sum to {w_sum:.9f} > 1 + {PARTITION_OVERLAP_ERROR_TOL}; '
+            f'possible overlapping raster pixels or invalid geometry.')
+    if abs(1.0 - w_sum) <= PARTITION_ROUNDOFF_TOL:
+        w_sum = 1.0
+    supported_ha = float(target_ha_cell) * min(1.0, w_sum)
+    unsupported_ha = float(target_ha_cell) - supported_ha
+    if abs(unsupported_ha) <= PARTITION_ROUNDOFF_TOL * max(1.0, float(target_ha_cell)):
+        unsupported_ha = 0.0
+        supported_ha = float(target_ha_cell)
+    covered_soil_mg = float(target_ha_cell) * float((weights * soc[rr[hits], cc[hits]]).sum())
+    return supported_ha, unsupported_ha, covered_soil_mg
+
+
+def strict_series_sum(series):
+    """Sum a pandas Series strictly: returns NaN if any entry is NaN."""
+    s = pd.Series(series)
+    return np.nan if s.isna().any() else float(s.sum())
+
+
+def salt_marsh_stock_by_region_frame(region_ids, sums, id_col, area_atol=1e-9, area_rtol=1e-12):
+    """Build per-region salt-marsh stock frame preserving missing-soil NaN vs true zero."""
+    ids = [int(rid) for rid in region_ids]
+    rows = []
+    for rid in ids:
+        target_ha = float(sums['target_ha'][rid])
+        sup_ha = float(sums['supported_soil_ha'][rid])
+        unsup_ha = float(sums['unsupported_soil_ha'][rid])
+        area_tol = area_atol + area_rtol * abs(target_ha)
+        if abs(target_ha - (sup_ha + unsup_ha)) > area_tol:
+            raise ValueError(
+                f'Area identity failed for region {rid}: target={target_ha} '
+                f'vs supported+unsupported={sup_ha + unsup_ha} (tol={area_tol})')
+        agb = float(sums['agb'][rid])
+        bgb = float(sums['bgb'][rid])
+        soil_cov = float(sums['soil_covered'][rid])
+        complete = (target_ha == 0.0) or (unsup_ha <= PARTITION_ROUNDOFF_TOL * max(1.0, target_ha))
+        soil_complete = soil_cov if complete else np.nan
+        total_complete = (agb + bgb + soil_cov) if complete else np.nan
+        rows.append({
+            id_col: rid,
+            'salt_marsh_agb_c_total_mg': agb,
+            'salt_marsh_bgb_c_total_mg': bgb,
+            'salt_marsh_soil_c_covered_mg': soil_cov,
+            'salt_marsh_total_c_all_biomass_plus_covered_soil_mg': agb + bgb + soil_cov,
+            'salt_marsh_soil_c_total_mg': soil_complete,
+            'salt_marsh_total_c_stock_mg': total_complete,
+            'salt_marsh_target_ha': target_ha,
+            'salt_marsh_soil_supported_ha': sup_ha,
+            'salt_marsh_soil_unsupported_ha': unsup_ha,
+            'salt_marsh_soil_coverage_frac': (sup_ha / target_ha) if target_ha > 0.0 else np.nan,
+            'salt_marsh_soil_complete': bool(complete),
         })
-        final_summary.to_csv(output_path, index=False)
-        print(f"Summary written to: {output_path}")
+    return pd.DataFrame(rows)
 
 
-def generate_carbon_density_raster(lulc_path, cz_path, carbon_density_lookup_table_path, out_path):
+def stock_by_region_frame(region_ids, sums, ecosystem, id_col):
+    """The accumulated per-region sums as a frame, one row per region id in the order given."""
+    ids = [int(region_id) for region_id in region_ids]
+    agb, bgb, soil, total = stock_columns(ecosystem)
+    return pd.DataFrame({
+        id_col: ids,
+        agb: [sums['agb'][region_id] for region_id in ids],
+        bgb: [sums['bgb'][region_id] for region_id in ids],
+        soil: [sums['soil'][region_id] for region_id in ids],
+        total: [sums['total'][region_id] for region_id in ids],
+    })
+
+
+# ============================================================================
+# Habitat extent on the marine surface
+# ============================================================================
+
+def intersect_features_with_regions(gdf_features, gdf_regions, desc):
+    """Clip a habitat layer to each region, keeping the region's attributes on every piece.
+
+    Region by region rather than one bulk overlay, so a global run stays legible behind a
+    progress bar. Two things keep it from being slow:
+
+    The candidate set comes from the spatial index's `intersects` predicate rather than a
+    bounding-box hit. Coastal habitat is long and thin while an EEZ region is huge, so a box
+    test returns almost the whole layer; asking for real intersections drops about four fifths
+    of it.
+
+    A polygon that lies WHOLLY inside a region does not need clipping at all, only the region's
+    attributes, and about nine in ten of them do. Only the boundary-straddling remainder goes
+    through the overlay, which is the expensive part. On the largest regions that turns roughly
+    165,000 overlay inputs into 18,000.
+
+    Regions the habitat does not reach contribute no rows.
     """
-    Generate a carbon density raster by mapping carbon zone and LULC combinations
-    to values from a carbon lookup table.
+    feature_sindex = gdf_features.sindex
+    region_columns = [c for c in gdf_regions.columns if c != 'geometry']
+    pieces = []
+    for _, region in tqdm(gdf_regions.iterrows(), total=len(gdf_regions), desc=desc):
+        touching = feature_sindex.query(region.geometry, predicate='intersects')
+        if not len(touching):
+            continue
+        wholly_inside = set(feature_sindex.query(region.geometry, predicate='contains').tolist())
 
-    Parameters
-    ----------
-    lulc_path : str
-        Path to the land use land cover (LULC) raster.
-    cz_path : str
-        Path to the carbon zone raster.
-    carbon_density_lookup_table_path : str
-        Path to CSV file containing the carbon density lookup table,
-        indexed by carbon_zone_id with columns for LULC types.
-    out_path : str
-        Output path for the resulting carbon density raster.
+        inside_positions = [i for i in touching if i in wholly_inside]
+        if inside_positions:
+            whole = gdf_features.iloc[inside_positions].reset_index(drop=True)
+            for column in region_columns:
+                whole[column] = region[column]
+            pieces.append(whole)
+
+        cut_positions = [i for i in touching if i not in wholly_inside]
+        if cut_positions:
+            region_gdf = gpd.GeoDataFrame([region], crs=gdf_regions.crs)
+            clipped = gpd.overlay(gdf_features.iloc[cut_positions], region_gdf,
+                                  how='intersection')
+            if not clipped.empty:
+                pieces.append(clipped)
+
+    if not pieces:
+        raise ValueError(f'No intersections found ({desc}).')
+    return gpd.GeoDataFrame(pd.concat(pieces, ignore_index=True), crs=gdf_regions.crs)
+
+
+def add_equal_area_ha(gdf):
+    """Polygon extent measured on the equal-area grid, in m2 and hectares.
+
+    The returned frame is in the equal-area projection, which is what the polygon-level outputs
+    are written in.
     """
-    # Read lookup table from CSV
+    gdf = gdf.to_crs(epsg=EQUAL_AREA_EPSG)
+    gdf['area_m2'] = gdf.geometry.area
+    gdf['area_ha'] = gdf['area_m2'] / M2_PER_HA
+    return gdf
 
-    carbon_table = pd.read_csv(carbon_density_lookup_table_path, index_col=False)
 
-    lulc_filename = os.path.basename(lulc_path)
+def area_by_region(gdf_pieces, gdf_regions, id_col, how):
+    """Hectares of habitat per region, carrying the region's attributes and geometry.
 
-    with rasterio.open(lulc_path) as lulc_src, rasterio.open(cz_path) as cz_src:
-        assert lulc_src.shape == cz_src.shape, f"Shape mismatch between rasters: {lulc_filename}"
-
-        profile = lulc_src.profile
-        profile.update(dtype=rasterio.float32, nodata=np.nan)
-
-        block_indices = list(lulc_src.block_windows(1))
-
-        with rasterio.open(out_path, "w", **profile) as out_dst:
-            for ji, window in tqdm(block_indices, desc=f"Processing {lulc_filename}"):
-                try:
-                    lulc_block = lulc_src.read(1, window=window)
-                    carbon_zone_block = cz_src.read(1, window=window)
-                except rasterio.errors.RasterioIOError as e:
-                    print(f"Skipping corrupt tile in {lulc_filename} at {window}: {e}")
-                    continue
-
-                carbon_block = np.full_like(lulc_block, np.nan, dtype=np.float32)
-
-                for carbon_zone_id in np.unique(carbon_zone_block):
-                    for lulc_id in np.unique(lulc_block):
-                        # Filter the lookup table for the matching carbon zone and lulc
-                        match = carbon_table[
-                            (carbon_table["carbon_zone_id"] == carbon_zone_id) &
-                            (carbon_table["lulc_id"] == lulc_id)
-                            ]
-
-                        # Skip if no match found
-                        if match.empty:
-                            continue
-
-                        value = match["carbon_density_mean"].values[0]
-
-                        mask = (carbon_zone_block == carbon_zone_id) & (lulc_block == lulc_id)
-                        carbon_block[mask] = value
-
-                out_dst.write(carbon_block, 1, window=window)
-
-    gc.collect()
-    print(f"Saved: {out_path}")
-
-def summarize_raster_by_region(value_raster_path, region_boundary_path, out_path):
+    `how` is the merge onto the region table: 'right' keeps every region, so a region with no
+    habitat reports zero hectares; 'left' keeps only the regions the habitat reaches.
     """
-    Summarize value raster by polygon regions from a vector file (e.g., GPKG).
-    Includes mean, min, max, count, and area (m², ha, km²) for each region.
+    totals = gdf_pieces.groupby(id_col)['area_ha'].sum().reset_index()
+    totals = totals.merge(gdf_regions, how=how, on=id_col)
+    totals['area_ha'] = totals['area_ha'].fillna(0)
+    # The merge on the region id brought each region's geometry; never attach it by row position.
+    return gpd.GeoDataFrame(totals, geometry='geometry', crs=gdf_regions.crs)
 
-    Parameters
-    ----------
-    value_raster_path : str
-        Path to the value raster (e.g., carbon density).
-    region_boundary_path : str
-        Path to the vector file (GeoPackage) containing polygon regions.
-    out_csv_path : str
-        Output path for the CSV summary.
+
+def presence_area_by_zone(presence, zone_masks, pixel_area_ha):
+    """Hectares of present pixels in each zone, a pixel belonging to every zone that holds its centre.
+
+    `zone_masks` maps a zone id to a boolean array shaped like `presence`, True where the zone holds
+    the pixel's centre. `pixel_area_ha` broadcasts to `presence`; on a geographic grid it is one
+    value per row. Zones can overlap, so a pixel inside two zones counts in both zone totals.
+
+    Returns a dict:
+        area_ha: zone id -> hectares the zone holds (zones holding none are absent).
+        shared_ha: zone id -> the part of that area another zone also holds.
+        presence_ha: every present pixel, whether or not a zone holds it.
+        unique_ha: every pixel some zone holds, counted once.
+        overlap_counted_ha: what the zone totals add on top of unique_ha, each pixel's area once
+            for every zone past the first.
     """
-    # Load vector data
-    regions = gpd.read_file(region_boundary_path)
+    pixel_area_ha = np.broadcast_to(pixel_area_ha, presence.shape)
+    selected = {zone_id: presence & mask for zone_id, mask in zone_masks.items()}
+    holders = np.zeros(presence.shape, dtype=np.int32)
+    for held in selected.values():
+        holders += held
+    multiple = holders > 1
+    area_ha, shared_ha = {}, {}
+    for zone_id, held in selected.items():
+        if held.any():
+            area_ha[zone_id] = float(pixel_area_ha[held].sum())
+            shared_ha[zone_id] = float(pixel_area_ha[held & multiple].sum())
+    return {
+        'area_ha': area_ha,
+        'shared_ha': shared_ha,
+        'presence_ha': float(pixel_area_ha[presence].sum()),
+        'unique_ha': float(pixel_area_ha[holders > 0].sum()),
+        'overlap_counted_ha': float((pixel_area_ha[multiple] * (holders[multiple] - 1)).sum()),
+    }
 
-    # Open the raster once
-    with rasterio.open(value_raster_path) as src:
-        raster_crs = src.crs
-        if regions.crs != raster_crs:
-            print(f"Reprojecting vector data from {regions.crs} to match raster CRS {raster_crs}")
-            regions = regions.to_crs(raster_crs)
 
-        results = []
-        id_list = []
-        for idx, row in tqdm(regions.iterrows(), total=len(regions), desc="Summarizing polygons"):
-            geom = [row.geometry]
-            id_list.append(row.get("id", idx))
-            try:
-                masked, _ = mask(src, geom, crop=True, nodata=np.nan, all_touched=True)
-                values = masked[0]
-                values = values[~np.isnan(values)]
+def seagrass_stock_by_region(df_area, id_col, densities):
+    """Per-region seagrass stock (Mg C): the region's hectares times each pool's density.
 
-                area_m2 = values.size
+    One density applies everywhere (seagrass_pool_densities), so the stock is the area table
+    scaled, one row per row of `df_area`. The total is the three pools added.
+    """
+    area_ha = df_area['area_ha'].to_numpy(dtype=np.float64)
+    agb, bgb, soil, total = stock_columns('seagrass')
+    df_stock = pd.DataFrame({
+        id_col: df_area[id_col].to_numpy(),
+        agb: area_ha * densities['agb_c_mg_per_ha'],
+        bgb: area_ha * densities['bgb_c_mg_per_ha'],
+        soil: area_ha * densities['soil_c_mg_per_ha'],
+    })
+    df_stock[total] = df_stock[agb] + df_stock[bgb] + df_stock[soil]
+    return df_stock
 
-                stats = {
-                    "index_id": row.get("id", idx),
-                    "mean": values.mean(),
-                    "min": values.min(),
-                    "max": values.max(),
-                    "count": values.size,
-                    "total": values.sum()
-                }
-                results.append(stats)
 
-            except Exception as e:
-                print(f"Error processing region {idx}: {e}")
-                continue
-    regions["index_id"] =id_list
-    df = pd.DataFrame(results)
-    df = regions.merge(df, on="index_id", how="right")
-    df = df.drop(columns=["index_id","geometry"])
-    df['year'] = '2019'
-    df.to_csv(out_path, index=False)
-    print(f"Summary written to: {out_path}")
+# ============================================================================
+# Physical stock -> GEP
+# ============================================================================
+
+def rental_price_for_year(df_prices, year, price_column):
+    """The rental social cost of carbon a year's stock is valued at ($ per Mg C)."""
+    return float(df_prices.loc[df_prices['year'] == year, price_column].iloc[0])
+
+
+def apply_rental_price(df_stock, stock_to_value, rental_scc, year, price_column):
+    """Physical to GEP: every pool's stock (Mg C) priced at the rental SCC ($ per Mg C).
+
+    The price and the year travel with the values so the written table states what it was
+    valued at rather than leaving it to the filename.
+    """
+    df = df_stock.copy()
+    df['year'] = year
+    df[price_column] = rental_scc
+    for stock_col, value_col in stock_to_value.items():
+        df[value_col] = df[stock_col] * rental_scc
+    return df
+
+
+def combine_ecosystem_areas_and_stocks(area_frames, stock_frames, df_regions, id_col):
+    """One row per region: each habitat's area, per-pool stock, coverage metadata, and totals."""
+    df_combined = None
+    for ecosystem in COASTAL_ECOSYSTEMS:
+        if ecosystem not in area_frames:
+            continue
+        area = area_frames[ecosystem][[id_col, 'area_ha']].rename(
+            columns={'area_ha': f'{ecosystem}_area_ha'})
+        df_combined = area if df_combined is None else df_combined.merge(
+            area, on=id_col, how='outer')
+
+    area_cols = [f'{ecosystem}_area_ha' for ecosystem in COASTAL_ECOSYSTEMS]
+    for ecosystem in COASTAL_ECOSYSTEMS:
+        if ecosystem not in area_frames:
+            df_combined[f'{ecosystem}_area_ha'] = 0.0
+    df_combined[area_cols] = df_combined[area_cols].fillna(0.0)
+    df_combined['total_coastal_carbon_area_ha'] = df_combined[area_cols].sum(axis=1)
+
+    sm_meta_cols = [
+        'salt_marsh_soil_c_covered_mg',
+        'salt_marsh_total_c_all_biomass_plus_covered_soil_mg',
+        'salt_marsh_target_ha', 'salt_marsh_soil_supported_ha',
+        'salt_marsh_soil_unsupported_ha', 'salt_marsh_soil_coverage_frac',
+        'salt_marsh_soil_complete',
+    ]
+    for ecosystem in COASTAL_ECOSYSTEMS:
+        cols = stock_columns(ecosystem)
+        extra = [c for c in sm_meta_cols if ecosystem == 'salt_marsh' and ecosystem in stock_frames and c in stock_frames[ecosystem].columns]
+        if ecosystem in stock_frames:
+            df_combined = df_combined.merge(
+                stock_frames[ecosystem][[id_col] + cols + extra], on=id_col, how='left')
+        else:
+            for col in cols:
+                df_combined[col] = 0.0
+
+    for ecosystem in COASTAL_ECOSYSTEMS:
+        no_hab = df_combined[f'{ecosystem}_area_ha'] == 0
+        for col in stock_columns(ecosystem):
+            df_combined.loc[no_hab, col] = df_combined.loc[no_hab, col].fillna(0.0)
+
+    complete_total_cols = [f'{ecosystem}_total_c_stock_mg' for ecosystem in COASTAL_ECOSYSTEMS]
+    df_combined['total_carbon_stock_mg'] = df_combined[complete_total_cols].sum(axis=1, skipna=False)
+    partial_cols = [
+        'mangrove_total_c_stock_mg',
+        'salt_marsh_total_c_all_biomass_plus_covered_soil_mg'
+        if 'salt_marsh_total_c_all_biomass_plus_covered_soil_mg' in df_combined.columns
+        else 'salt_marsh_total_c_stock_mg',
+        'seagrass_total_c_stock_mg',
+    ]
+    df_combined['total_carbon_stock_all_biomass_plus_covered_soil_mg'] = df_combined[partial_cols].sum(axis=1, skipna=False)
+
+    return df_combined.merge(df_regions, on=id_col, how='left')
+
+
+def coastal_carbon_storage_value_frame(df_areas, df_price, value_frames, id_col, base_year):
+    """Marine-surface (r566) GEP frame preserving missingness for incomplete soil regions."""
+    df_gep = df_areas.copy()
+    df_gep['year'] = base_year
+    df_gep = df_gep.merge(df_price, on='year', how='left')
+
+    for ecosystem in COASTAL_ECOSYSTEMS:
+        value_col = f'{ecosystem}_storage_value'
+        partial_col = f'{ecosystem}_storage_value_all_biomass_plus_covered_soil'
+        extra_cov = [partial_col] if partial_col in value_frames[ecosystem].columns else []
+        df_gep = df_gep.merge(value_frames[ecosystem][[id_col, value_col] + extra_cov], on=id_col, how='left')
+        no_hab = df_gep[f'{ecosystem}_area_ha'] == 0
+        df_gep.loc[no_hab, value_col] = df_gep.loc[no_hab, value_col].fillna(0.0)
+        for col in extra_cov:
+            df_gep.loc[no_hab, col] = df_gep.loc[no_hab, col].fillna(0.0)
+
+    val_cols = [f'{ecosystem}_storage_value' for ecosystem in COASTAL_ECOSYSTEMS]
+    df_gep['coastal_carbon_storage_value'] = df_gep[val_cols].sum(axis=1, skipna=False)
+    cov_cols = [
+        'mangrove_storage_value',
+        'salt_marsh_storage_value_all_biomass_plus_covered_soil'
+        if 'salt_marsh_storage_value_all_biomass_plus_covered_soil' in df_gep.columns
+        else 'salt_marsh_storage_value',
+        'seagrass_storage_value',
+    ]
+    df_gep['coastal_carbon_storage_value_all_biomass_plus_covered_soil'] = df_gep[cov_cols].sum(axis=1, skipna=False)
+    df_gep['coastal_carbon_complete'] = df_gep['coastal_carbon_storage_value'].notna()
+
+    return df_gep[df_gep['total_coastal_carbon_area_ha'] > 0]
+
+
+def eez_storage_value_by_iso3(df_r566, region_label_col='eemarine_r566_label'):
+    """Marine surface reduced to `_EEZ` rows carrying complete value, partial subtotal, and coverage."""
+    is_eez = df_r566[region_label_col].astype(str).str.endswith(EEZ_LABEL_SUFFIX)
+    keep = ['iso3_r250_label', 'coastal_carbon_storage_value']
+    optional = [
+        'coastal_carbon_storage_value_all_biomass_plus_covered_soil',
+        'coastal_carbon_complete', 'salt_marsh_target_ha',
+        'salt_marsh_soil_supported_ha', 'salt_marsh_soil_unsupported_ha',
+        'salt_marsh_soil_coverage_frac',
+    ]
+    keep.extend([c for c in optional if c in df_r566.columns])
+    return df_r566[is_eez][keep].rename(columns={'coastal_carbon_storage_value': 'value'})
+
+
+def collapse_to_iso3_r250(df_value_by_iso3, df_r264, positive_area_iso3=None):
+    """One row per country preserving NaN for incomplete-soil countries vs 0.0 for no-habitat countries."""
+    canonical = df_r264[df_r264['ee_r264_label'] == df_r264['iso3_r250_label']].copy()
+    has_eez = set(df_value_by_iso3['iso3_r250_label'].unique())
+    if positive_area_iso3 is not None:
+        missing_pos = sorted(set(positive_area_iso3) - has_eez)
+        if missing_pos:
+            raise ValueError(
+                f'Positive-area coastal countries unexpectedly omitted from EEZ value table: {missing_pos}')
+
+    df_merged = canonical.merge(df_value_by_iso3, on='iso3_r250_label', how='left')
+    no_coastal = ~df_merged['iso3_r250_label'].isin(has_eez)
+    df_merged.loc[no_coastal, 'value'] = 0.0
+    pcol = 'coastal_carbon_storage_value_all_biomass_plus_covered_soil'
+    if pcol in df_merged.columns:
+        df_merged.loc[no_coastal, pcol] = 0.0
+    if 'coastal_carbon_complete' in df_merged.columns:
+        df_merged.loc[no_coastal, 'coastal_carbon_complete'] = True
+    for ha_col in ('salt_marsh_target_ha', 'salt_marsh_soil_supported_ha', 'salt_marsh_soil_unsupported_ha'):
+        if ha_col in df_merged.columns:
+            df_merged.loc[no_coastal, ha_col] = 0.0
+
+    agg = {'value': strict_series_sum}
+    if pcol in df_merged.columns:
+        agg[pcol] = strict_series_sum
+    if 'coastal_carbon_complete' in df_merged.columns:
+        agg['coastal_carbon_complete'] = 'all'
+    for ha_col in ('salt_marsh_target_ha', 'salt_marsh_soil_supported_ha', 'salt_marsh_soil_unsupported_ha'):
+        if ha_col in df_merged.columns:
+            agg[ha_col] = 'sum'
+    metadata_cols = [c for c in df_merged.columns if c not in agg and c != 'iso3_r250_label']
+    agg.update({c: 'first' for c in metadata_cols})
+    out = df_merged.groupby('iso3_r250_label', as_index=False).agg(agg)
+    if 'salt_marsh_target_ha' in out.columns and 'salt_marsh_soil_supported_ha' in out.columns:
+        out['salt_marsh_soil_coverage_frac'] = np.where(
+            out['salt_marsh_target_ha'] > 0,
+            out['salt_marsh_soil_supported_ha'] / out['salt_marsh_target_ha'],
+            np.nan,
+        )
+    return out

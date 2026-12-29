@@ -1,246 +1,214 @@
 # -*- coding: utf-8 -*-
-import os
-import logging
+"""Livestock-provision science: CWoN livestock revenue x the CWoN land rental rate.
+
+The valuation follows the authors' write-up (Livestock_Provision.docx, 26 Oct 2026) and the
+agricultural-land framework of The Changing Wealth of Nations 2024: a country's livestock rent is
+its total livestock production revenue times its land rental rate, both read for the base year
+from the CWoN 2024 reproducibility package. CWoN builds the revenue from the products of its
+Table 22 (indigenous meat, whole fresh milk, hides, skins, wool, hair), and the rate is land costs
+as a share of the value of production. Revenue is in current US dollars, hence 2019 dollars for a
+2019 run, and the rental rate is a dimensionless share, so nothing here converts currency.
+
+The package also ships the rent product by product. Summed by country it must equal revenue x
+rate, which `product_rent_check` measures: the companion tables are a check on each other, not a
+second estimate.
+
+feed_lambda_by_country computes the ecosystem-provided share of livestock feed from GLEAM 3. It
+is applied to the same CWoN revenue as a diagnostic beside the headline, not in its place.
+
+Every function here is a pure transformation over frames, which is what the tests exercise. The
+task module reads the three CWoN tables and passes the frames in.
+"""
 import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import hazelbean as hb
-from global_invest.livestock_provision import livestock_provision_defaults
 
-def read_crop_values(path: str, items):
+from global_invest import utilities
+
+
+def cwon_series_long(df, value_name):
+    """A CWoN wide table (one YRyyyy column per year) as one row per country and year.
+
+    Args:
+        df (pd.DataFrame): a CWoN table with countrycode and YRyyyy columns, plus itemcode and
+            item when it is product-level. Missing values are already NaN.
+        value_name (str): the name for the value column.
+
+    Returns:
+        pd.DataFrame: countrycode, (itemcode, item,) year and value_name, with integer years.
     """
-    Read FAO crop production values, filter by unit, drop unwanted columns/crops/countries,
-    and reshape to long format.
+    keys = [c for c in ('countrycode', 'itemcode', 'item') if c in df.columns]
+    years = [c for c in df.columns if str(c).startswith('YR')]
+    out = df.melt(id_vars=keys, value_vars=years, var_name='year', value_name=value_name)
+    out['year'] = out['year'].str[2:].astype(int)
+    out[value_name] = pd.to_numeric(out[value_name], errors='coerce')
+    return out
 
-    Returns DataFrame with columns: [area_code, country, crop_code, crop, year, gep].
+
+def cwon_livestock_rent(revenue_long, rate_long):
+    """Livestock rent per country and year: CWoN revenue times the CWoN land rental rate.
+
+    A country-year missing either input is missing, never zero. A zero comes only from a zero
+    product of two present inputs, as the write-up specifies.
+
+    Args:
+        revenue_long (pd.DataFrame): countrycode, year, livestock_revenue (current USD).
+        rate_long (pd.DataFrame): countrycode, year, rental_rate (share of production value).
+
+    Returns:
+        pd.DataFrame: countrycode, year, livestock_revenue, rental_rate and
+        livestock_provision_gep, one row per country and year either table carries.
     """
-
-    try:
-        df_crop_value = pd.read_csv(path, encoding="ISO-8859-1")
-        logging.info(f"Loaded crop values from {path} ({df_crop_value.shape[0]} rows).")
-    except Exception as e:
-        logging.error(f"Failed to read crop values file '{path}': {e}")
-        raise
-
-    # keep only Int$ unit AND element code 57
-    df_crop_value = df_crop_value[(df_crop_value["Unit"] == "1000 USD") & (df_crop_value["Element Code"] == 57)].copy()
-
-    # drop columns ending with F
-    cols_to_drop = [col for col in df_crop_value.columns if col.endswith("F")]
-    df_crop_value.drop(columns=cols_to_drop, inplace=True)
-
-    # rename columns
-    old_names = ["Area Code", "Area Code (M49)", "Area", "Item Code", "Item"] + [f"Y{y}" for y in range(1961, 2023)]
-    new_names = ["area_code", "area_code_M49", "country", "crop_code", "crop"] + [str(y) for y in range(1961, 2023)]
-
-    rename_dict = dict(zip(old_names, new_names))
-    df_crop_value.rename(columns=rename_dict, inplace=True)
-
-    # Keep only listed items
-    df_crop_value = df_crop_value[df_crop_value["crop"].isin(items)].copy()
-
-    # drop unwanted countries (aggregates and currently nonexisting)
-    countries_to_drop = [
-        "USSR",
-        "Yugoslav SFR",
-        "World",
-        "Africa",
-        "Eastern Africa",
-        "Middle Africa",
-        "Northern Africa",
-        "Southern Africa",
-        "Western Africa",
-        "Americas",
-        "Northern America",
-        "Central America",
-        "Caribbean",
-        "South America",
-        "Asia",
-        "Central Asia",
-        "Eastern Asia",
-        "Southern Asia",
-        "South-eastern Asia",
-        "Western Asia",
-        "Europe",
-        "Eastern Europe",
-        "Northern Europe",
-        "Southern Europe",
-        "Western Europe",
-        "Oceania",
-        "Australia and New Zealand",
-        "Melanesia",
-        "Micronesia",
-        "Polynesia",
-        "European Union (27)",
-        "Least Developed Countries",
-        "Land Locked Developing Countries",
-        "Low Income Food Deficit Countries",
-        "Small Island Developing States",
-        "Czechoslovakia" "Low Income Food Deficit Countries",
-        "Net Food Importing Developing Countries",
-        "China, Hong Kong SAR",
-        "China, mainland",
-        "China, Macao SAR",
-        "China, Taiwan Province of",
-        "Belgium-Luxembourg",
-    ]
-    df_crop_value = df_crop_value[~df_crop_value["country"].isin(countries_to_drop)]
-    logging.info(f"Finished cleaning up ({df_crop_value.shape[0]} rows).")
-
-    # reshape to long format
-    df_crop_value = pd.melt(
-        df_crop_value,
-        id_vars=["area_code", "area_code_M49", "country", "crop_code", "crop"],
-        value_vars=[str(year) for year in range(1961, 2023)],  # 1961–2022
-        var_name="year",
-        value_name="Value",
-    )
-
-    # ensure area_code and year are ints
-    df_crop_value["area_code"] = pd.to_numeric(df_crop_value["area_code"], errors="coerce").astype(int)
-    df_crop_value["year"] = pd.to_numeric(df_crop_value["year"], errors="coerce").astype(int)
-    df_crop_value.loc[df_crop_value["area_code"] == 223, "country"] = "Turkey"
-
-    logging.info(f"Reshaped to long format ({df_crop_value.shape[0]} rows).")
-    return df_crop_value
+    for frame, name in ((revenue_long, 'revenue'), (rate_long, 'rental-rate')):
+        if frame.duplicated(['countrycode', 'year']).any():
+            raise ValueError('The CWoN %s table repeats a country and year.' % name)
+    out = revenue_long.merge(rate_long, on=['countrycode', 'year'], how='outer')
+    out['livestock_provision_gep'] = out['livestock_revenue'] * out['rental_rate']
+    return out
 
 
-def read_crop_coefs(path: str):
+def product_rent_check(rent_long, product_rent_long):
+    """Revenue x rate against the package's product-level rents summed by country and year.
+
+    Args:
+        rent_long (pd.DataFrame): cwon_livestock_rent's output.
+        product_rent_long (pd.DataFrame): countrycode, itemcode, item, year, product_rent.
+
+    Returns:
+        pd.DataFrame: countrycode, year, livestock_provision_gep, product_rent_sum and their
+        difference, for every country-year either side carries. A country-year whose products
+        are all missing sums to missing, not zero.
     """
-    Read crop rental-rate coefficients, melt by decade, and build lookup table.
+    summed = (product_rent_long.groupby(['countrycode', 'year'])['product_rent']
+              .sum(min_count=1).rename('product_rent_sum').reset_index())
+    out = rent_long[['countrycode', 'year', 'livestock_provision_gep']].merge(
+        summed, on=['countrycode', 'year'], how='outer')
+    out['difference'] = out['livestock_provision_gep'] - out['product_rent_sum']
+    return out
 
-    Returns DataFrame with columns: [FAO, year, rental_rate].
+
+def attach_countries(rent_long, df_countries):
+    """Country-year rows carrying the account's r250 identifiers and attributes.
+
+    CWoN keys countries by ISO3, which is the account's iso3_r250_label. The correspondence is
+    collapsed to one row per country first, so a split country is not repeated. Every CWoN row is
+    kept, so a code the correspondence lacks keeps missing identifiers rather than disappearing.
+
+    Args:
+        rent_long (pd.DataFrame): rows keyed by countrycode.
+        df_countries (pd.DataFrame): the r264 country correspondence.
+
+    Returns:
+        pd.DataFrame: rent_long with the r250 identifiers and attributes joined on.
     """
-    try:
-        df_crop_coefs = pd.read_csv(path, delimiter=";", encoding="utf-8")
-        logging.info(f"Loaded crop coefs from {path} ({df_crop_coefs.shape[0]} rows).")
-    except Exception as e:
-        logging.error(f"Failed to read crop coefs file '{path}': {e}")
-        raise
-
-    df_crop_coefs = df_crop_coefs.melt(
-        id_vars=["Order", "FAO", "Country/territory"],
-        var_name="Decade",
-        value_name="rental_rate",
-    )
-    df_crop_coefs["Decade_start"] = df_crop_coefs["Decade"].str.extract(r"^(\d{4})").astype(float)
-    df_crop_coefs = df_crop_coefs.dropna(subset=["Decade_start"])
-
-    # build the lookup
-    df_crop_coefs = df_crop_coefs[["FAO", "Decade_start", "rental_rate"]].copy()
-
-    # drop any rows where FAO is null (so the cast can succeed)
-    df_crop_coefs = df_crop_coefs.dropna(subset=["FAO"])
-
-    # ensure ints
-    df_crop_coefs["FAO"] = df_crop_coefs["FAO"].astype(int)
-    df_crop_coefs["Decade_start"] = df_crop_coefs["Decade_start"].astype(int)
-
-    df_crop_coefs = df_crop_coefs.rename(columns={"Decade_start": "year"})
-    logging.info(f"Prepared coef lookup ({df_crop_coefs.shape[0]} rows).")
-    return df_crop_coefs
+    countries = utilities.collapse_countries_to_r250(df_countries)
+    return countries.merge(rent_long, left_on='iso3_r250_label', right_on='countrycode',
+                           how='right')
 
 
-def merge_crop_with_coefs(df_crop_value: pd.DataFrame, df_crop_coefs: pd.DataFrame):
+# The source repo's step-two attribution (lambda.py): lambda = the ecosystem-provided share
+# of livestock feed, from GLEAM 3 dry-matter intake by feed category. These category lists
+# ARE the method -- the first four are ecosystem-provided, all eight are total intake.
+GLEAM_ECOSYSTEM_FEED_COLS = ("By-products", "Crop residues", "Fodder crop", "Grass and leaves")
+GLEAM_TOTAL_FEED_COLS = GLEAM_ECOSYSTEM_FEED_COLS + ("Grains", "Oil seed cakes",
+                                                     "Other edible", "Other non-edible")
+# The public GLEAM 3 dashboard serves ALL EIGHT categories, but its table shows a different
+# subset per species: ruminants (buffalo, cattle, goats, sheep) get fodder crop and crop
+# residues and no "other" categories, while chickens and pigs get "Other edible" and "Other
+# non-edible" and no fodder crop. Harvesting every species and unioning the columns gives the
+# full eight, so a share built from the dashboard is an estimate rather than a bound. The
+# per-species layouts are recorded in docs/howto_harvest_gleam_intake.md.
+GLEAM_RUMINANT_FEED_COLS = GLEAM_ECOSYSTEM_FEED_COLS + ("Grains", "Oil seed cakes")
+GLEAM_MONOGASTRIC_FEED_COLS = ("By-products", "Crop residues", "Grains", "Grass and leaves",
+                               "Oil seed cakes", "Other edible", "Other non-edible")
+
+
+def feed_lambda_by_country(gleam_dmi_df):
+    """One row per country: lambda, the ecosystem-provided share of total feed intake.
+
+    The denominator is whichever of GLEAM_TOTAL_FEED_COLS the frame actually carries. With all
+    eight this is nature's share. A frame missing a denominator-only category gives an upper
+    bound, because those categories belong to the denominator alone. A single species' table
+    from the public dashboard is such a frame, while the union over species carries all eight.
+    The returned `lambda_is_upper_bound` column says which case produced the number, so a
+    downstream reader cannot mistake one for the other.
+
+    Args:
+        gleam_dmi_df (pd.DataFrame): GLEAM 3 dry-matter intake with iso3_r250_id,
+            iso3_r250_label and one column per feed category, any number of rows per country
+            (species, production systems).
+
+    Returns:
+        pd.DataFrame: iso3_r250_id, iso3_r250_label, lambda, lambda_is_upper_bound.
+
+    Raises:
+        ValueError: if a category that feeds the NUMERATOR is missing. Nature's share cannot be
+            bounded in either direction without all four.
     """
-    For each country, asof-merge crop values with rental rates by year,
-    then apply rate to gep.
+    eco_cols = [c for c in GLEAM_ECOSYSTEM_FEED_COLS if c in gleam_dmi_df.columns]
+    missing_eco = [c for c in GLEAM_ECOSYSTEM_FEED_COLS if c not in gleam_dmi_df.columns]
+    if missing_eco:
+        raise ValueError(
+            f"GLEAM intake is missing ecosystem feed categories {missing_eco}, which are the "
+            f"numerator: nature's share cannot be computed or bounded without them.")
+
+    total_cols = [c for c in GLEAM_TOTAL_FEED_COLS if c in gleam_dmi_df.columns]
+    missing_total = [c for c in GLEAM_TOTAL_FEED_COLS if c not in total_cols]
+    grouped = (gleam_dmi_df.groupby(['iso3_r250_id', 'iso3_r250_label'], dropna=False)[total_cols]
+               .sum().reset_index())
+    grouped['lambda'] = grouped[eco_cols].sum(axis=1) / grouped[total_cols].sum(axis=1)
+    grouped['lambda_is_upper_bound'] = bool(missing_total)
+    return grouped[['iso3_r250_id', 'iso3_r250_label', 'lambda', 'lambda_is_upper_bound']]
+
+
+def clean_gleam_dashboard_intake(df_raw, df_countries):
+    """The harvested dashboard table, numeric and keyed to r250 countries.
+
+    Args:
+        df_raw (pd.DataFrame): the harvest, carrying country_code and one column per feed
+            category, values formatted with thousands separators.
+        df_countries (pd.DataFrame): the r264 correspondence, for iso3_r250_id and label.
+
+    Returns:
+        tuple: (cleaned frame ready for feed_lambda_by_country, list of country codes that
+        matched no r250 country). The unmatched are returned rather than dropped silently,
+        because a code that matches nothing is intake leaving the account unannounced.
     """
-    merged_parts = []
-    for code, df_group in df_crop_value.groupby("area_code", sort=True):
-        # pull the matching lookup rows for this country code
-        lookup_sub = df_crop_coefs[df_crop_coefs["FAO"] == code]
-        if lookup_sub.empty:
-            # if no rental-rate data, fill NaN (or skip)
-            df_group["rental_rate"] = pd.NA
-            merged_parts.append(df_group)
-            continue
+    import pandas as pd
+    df = df_raw.copy()
+    feed_columns = [c for c in df.columns if c in GLEAM_TOTAL_FEED_COLS]
+    for column in feed_columns:
+        df[column] = pd.to_numeric(
+            df[column].astype(str).str.replace(',', '', regex=False).str.strip().replace('', None),
+            errors='coerce')
 
-        # sort within the group by year
-        df_group = df_group.sort_values("year")
-        lookup_sub = lookup_sub.sort_values("year")
-
-        # now safe to asof‑merge on year only
-        merged = pd.merge_asof(
-            left=df_group,
-            right=lookup_sub[["year", "rental_rate"]],
-            on="year",
-            direction="backward",
-        )
-        merged_parts.append(merged)
-
-    # recombine everything
-    df_crop_value = pd.concat(merged_parts, ignore_index=True)
-    df_crop_value["Value"] = df_crop_value["Value"] * df_crop_value["rental_rate"]
-    df_crop_value = df_crop_value.sort_values(by=["area_code", "year"], ascending=[True, True])
-    logging.info(f"Merged values + coefs ({df_crop_value.shape[0]} rows).")
-    return df_crop_value
+    labels = (df_countries[['iso3_r250_label', 'iso3_r250_id']]
+              .dropna().drop_duplicates('iso3_r250_label'))
+    df = df.merge(labels, how='left', left_on='country_code', right_on='iso3_r250_label')
+    unmatched = sorted(df.loc[df['iso3_r250_id'].isna(), 'country_code'].unique().tolist())
+    matched = df[df['iso3_r250_id'].notna()]
+    return matched[['iso3_r250_id', 'iso3_r250_label'] + feed_columns], unmatched
 
 
-def group_crops(df: pd.DataFrame):
-    """Aggregate adjusted GEP by country-year."""
-    hb.log('Grouping GEP by country-year.')
+def feed_share_gep(df_country_year, df_lambda, gross_column='gross_production_value'):
+    """Livestock value attributed by the share of feed that ecosystems provided, a diagnostic.
 
-    groupby_cols = ['iso3_r250_id', 'year']
-    
-    # # OLD METHOD
-    # df_gep_by_year_country = df.groupby(["area_code", "ee_r264_id", "ee_r264_label", "country", "year"], as_index=False).agg(Value=("Value", "sum"))    
-    # df_gep_by_year_country = df_gep_by_year_country.sort_values(by=["area_code", "year"], ascending=[True, True])
-    # df_gep_by_year_country["Value"] = pd.to_numeric(df_gep_by_year_country["Value"], errors="coerce")
-    
-    df_gep_by_year_country = hb.df_groupby(df, groupby_cols, agg_dict={"Value": "sum"}, preserve='keep_all_valid') 
-    df_gep_by_year_country = df_gep_by_year_country.sort_values(by=["iso3_r250_id", "year"], ascending=[True, True])
-    df_gep_by_year_country["Value"] = pd.to_numeric(df_gep_by_year_country["Value"], errors="coerce")
+    The account's livestock value is CWoN revenue times the CWoN land rental rate, the authors'
+    method. This column applies GLEAM's ecosystem-provided feed share to the same revenue instead
+    and is written beside the headline as a diagnostic. It does not replace it.
 
-    logging.info(f"Grouped by country-year ({df_gep_by_year_country.shape[0]} rows).")
-    return df_gep_by_year_country
+    Args:
+        df_country_year (pd.DataFrame): one row per country and year, carrying iso3_r250_id and
+            the gross value column.
+        df_lambda (pd.DataFrame): feed_lambda_by_country's output, with iso3_r250_id and lambda.
+        gross_column (str): the gross value the share applies to. It needs no rental rate, so a
+            caller whose `gross_production_value` keeps only rent-valued rows passes its own.
 
-
-def group_countries(df: pd.DataFrame):
+    Returns:
+        pd.DataFrame: df_country_year with feed_share and livestock_provision_gep_feed_share
+        added. A country GLEAM does not model keeps a missing share, so its feed-share value is
+        missing rather than zero.
     """
-    Aggregate total GEP across all countries by year.
-    """
-    # df = df.loc[df['year'] == 2019].copy()
-    df_gep_by_year = hb.df_groupby(df, groupby_cols='year', agg_cols="Value", preserve='keep_all_valid')
-
-    
-    # START HERE: df_gep_by_year = hb.df_groupby(df, groupby_cols='iso3_r250_label', agg_dict={"Value": "sum"}). This line causes a really wrongly formatted DataFrame.
-    df_gep_by_year.set_index("year", inplace=False)
-    # df_gep_by_year.rename(columns={"gep": "total_gep"}, inplace=True)
-    df_gep_by_year.sort_values("year", inplace=True)
-    logging.info(f"Grouped total by year ({df_gep_by_year.shape[0]} rows).")
-    return df_gep_by_year
-
-
-# def calculate_gep(p, data_input_dir, items: list = livestock_provision_defaults.DEFAULT_CROP_ITEMS, base_year: int = 2019):
-
-#     # 1. Read and process data
-#     df_crop_value = read_crop_values(os.path.join(data_input_dir, 'fao', "Value_of_Production_E_All_Data.csv"), items)
-#     df_crop_coefs = read_crop_coefs(os.path.join(data_input_dir, 'gep', "CWON2024_crop_coef.csv"))
-    
-#     df_gep_by_country_year_crop = merge_crop_with_coefs(df_crop_value, df_crop_coefs)
-    
-#     df_gep_by_country_year_crop['area_code_M49'] = df_gep_by_country_year_crop['area_code_M49'].str.replace('\'', '')    
-#     df_gep_by_country_year_crop['area_code_M49'] = df_gep_by_country_year_crop['area_code_M49'].astype(int)
-    
-#     df_gep_by_country_year_crop = hb.df_merge(p., df_gep_by_country_year_crop, how='outer', left_on='iso3_r250_id', right_on='area_code_M49')
-    
-    
-#     df_gep_by_year_country = group_crops(df_gep_by_country_year_crop)
-#     df_gep_by_country_base_year = df_gep_by_year_country.loc[df_gep_by_year_country['year'] == 2019].copy()
-#     df_gep_by_year = group_countries(df_gep_by_year_country)
-    
-#     # Extract the value for the base year (2019)
-
-#     total_value = df_gep_by_year[df_gep_by_year["year"] == base_year]["Value"].sum()
-#     if pd.isna(total_value) or total_value == 0:
-#         logging.warning(f"No GEP data found for base year {base_year}. Using 0 as total value.")
-#         total_value = 0.0
-
-#     return {
-#         "gep_base_year": total_value,
-#         "gep_by_country_base_year": df_gep_by_country_base_year,
-#         "gep_by_year": df_gep_by_year,
-#         "gep_by_year_country": df_gep_by_year_country,
-#         "gep_by_country_year_crop": df_gep_by_country_year_crop,
-#     }
+    df = df_country_year.merge(
+        df_lambda[['iso3_r250_id', 'lambda']].rename(columns={'lambda': 'feed_share'}),
+        on='iso3_r250_id', how='left')
+    df['livestock_provision_gep_feed_share'] = df[gross_column] * df['feed_share']
+    return df

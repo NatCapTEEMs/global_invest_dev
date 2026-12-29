@@ -1,0 +1,121 @@
+---
+format:
+  html:
+    embed-resources: true
+    standalone: true
+execute:
+  echo: false          # results report shows tables/figures, not code
+  warning: false
+---
+
+# Local Climate Regulation Results
+
+```{python}
+#| output: false
+
+# Reporting consumes a completed account; it never launches acquisition or calculation.
+import os
+from pathlib import Path
+import pandas as pd
+import hazelbean as hb
+from types import SimpleNamespace
+
+project_root = Path(os.environ.get('PROJECTFLOW_ROOT',
+    Path.home() / 'Files/global_invest/projects/gep_local_climate_regulation'))
+result_path = Path(os.environ.get('LOCAL_CLIMATE_REGULATION_RESULT_PATH',
+    project_root / 'intermediate/gep_calculation/gep_by_country_base_year.csv'))
+if not result_path.is_file():
+    raise FileNotFoundError('Run the selected account before rendering: ' + str(result_path))
+p = SimpleNamespace(results={'local_climate_regulation':
+    {'gep_by_country_base_year': str(result_path)}})
+```
+
+```{python}
+#| output: false
+
+### DISPLAY SETUP CODE
+
+import pandas as pd
+import os
+import hazelbean as hb
+
+pd.set_option('display.float_format', '{:,.2f}'.format)
+pd.set_option('display.max_rows', 1000)
+
+service_label = 'local_climate_regulation'
+
+df = hb.df_read(p.results[service_label]['gep_by_country_base_year'])
+total_lcr = df['local_climate_regulation_gep'].sum()
+p.gep_by_country_base_year_table = df[[c for c in ['iso3_r250_name', 'local_climate_regulation_gep', 'local_climate_regulation_status', 'local_climate_regulation_gep_imported_final'] if c in df]]
+```
+
+For the `written_method` account basis, the calculation uses the agreed
+regression, saved city-month cooling and national electricity prices. The author's
+current delivered final remains a separate comparison, not a substitute coefficient.
+
+Countries marked partial report only the covered urban areas. Their sum is not a
+complete global total. Missing population and source-quality exclusions remain missing,
+not zero. Urban polygons are valued individually as written in the method; overlapping
+polygons can therefore count some population more than once.
+
+```{python}
+status_column = 'local_climate_regulation_status'
+if status_column in df:
+    coverage_summary = df.groupby(status_column, dropna=False).agg(
+        countries=('iso3_r250_label', 'size'),
+        covered_value=('local_climate_regulation_gep', lambda s: s.sum(min_count=1)))
+    display(coverage_summary)
+else:
+    display('Imported author final: library coverage assessment does not apply.')
+```
+
+## GEP by Country in Base Year, mapped
+
+```{python}
+#| output: false
+
+from global_invest import utilities
+
+# The service's own value column, not merely the first one ending in _gep: water_supply
+# writes several and the wrong one would map a component as though it were the total.
+map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.columns
+                    else [c for c in df.columns if c.endswith('_gep')][0])
+map_png_path = os.path.join(utilities.report_dir(),
+                            f'{service_label}_gep_by_country_base_year_map.png')
+map_png_path = utilities.plot_gep_choropleth(
+    df, map_value_column, str(Path(hb.ProjectFlow(project_dir=str(project_root)).base_data_dir) / 'cartographic/ee/ee_r264_correspondence.gpkg'), map_png_path,
+    title=f'{service_label} GEP by country', label=map_value_column)
+
+# The account read by region and by income group, which a country table cannot show.
+summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
+```
+
+```{python}
+from IPython.display import Image
+Image(map_png_path) if map_png_path else 'No positive value to map.'
+```
+
+## GEP by Income Group in Base Year
+```{python}
+summary_tables.get('income_grp', 'No income group column in this table.')
+```
+
+## GEP by Region in Base Year
+```{python}
+summary_tables.get('region_un', 'No UN region column in this table.')
+```
+
+## GEP by Continent in Base Year
+```{python}
+summary_tables.get('continent', 'No continent column in this table.')
+```
+
+## GEP by Subregion in Base Year
+```{python}
+summary_tables.get('subregion', 'No subregion column in this table.')
+```
+
+## GEP by Country in Base Year
+```{python}
+p.gep_by_country_base_year_table
+```

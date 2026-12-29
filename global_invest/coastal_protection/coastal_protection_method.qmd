@@ -1,0 +1,216 @@
+---
+title: "Overview of Ecosystem Service: Coastal Protection"
+format:
+  html:
+    embed-resources: true
+    standalone: true
+  pdf:
+    toc: false
+---
+
+This section outlines how we value coastal protection as an ecosystem service within the GEP
+framework. Coastal habitats reduce the energy of waves and storm surge before it reaches the
+shore, so property and infrastructure behind them suffer less damage than they would on a bare
+coast. The service is therefore valued as avoided storm and flood damage, and it is reported for
+two habitats: mangroves and coral reefs. Both are attributed to the country whose coast they
+protect, and the two components are added to give one national coastal protection value.
+Mangroves and coral reefs are not the only habitats that protect coasts, so the value covers these
+two habitats only, and each country's row states which of the two its total includes.
+
+## Source
+
+The write-up is `Coastal_Protection.docx` (updated 20 December 2026) in the shared folder of current
+write-ups. The registered author code is the six files at commit `7ea35e798`. The mangrove values
+are the World Bank wealth-accounts package's 2019 values, and the coral values are Beck et al.
+(2018) in 2011 dollars, summed from the study's coastal study units.
+
+
+## Quantity
+
+Neither component is modelled from habitat extent inside this module. Both arrive as published
+tables, per country for mangroves and per coastal study unit for coral reefs, in which the physical
+protection modelling has already been done upstream, so
+the quantity stage here is the read and the aggregation onto the country list rather than a
+biophysical calculation.
+
+**Mangroves.** The mangrove component is the World Bank Changing Wealth of Nations mangrove
+table, staged as `data_mangroves_2019.xlsx`. It carries, per country, the mangrove area in
+hectares, a protection value per hectare, and the annual protection value that is their product,
+all for 2019 and all in current US dollars. The table matches the CWoN 2024 package's outputs for
+2019 exactly (`mangroves_unit_value_cd.dta` and `mangroves_annual_cd.dta`, 151 countries). The
+model computes the value as area times value per hectare, which reproduces the published annual
+value to within 2e-7 in total and 0.024% for any one country (the rate is rounded in the table). Because the table is keyed on the r264 country label, a country that the
+correspondence splits into sub-regions arrives as several rows, and those rows are summed so that
+each country ends up with exactly one value.
+
+**Countries the mangrove source excluded.** The World Bank's mangrove analysis removed six
+countries for a bug in its geospatial analysis: Guinea-Bissau, the Democratic Republic of the
+Congo, Egypt, Hong Kong, Iran, and Saint Vincent and the Grenadines (*Building Coastal Resilience
+with Mangroves*, 2024, Appendix 1, Data Cleaning items 3 and 4). The package's processing writes
+zero area for every country absent from its source, so the table shows these six at zero. Their
+mangrove component is published as missing, not zero, from the staged list
+`mangrove_excluded_geospatial_errors.csv`. Egypt and Iran keep their coral value, labelled coral
+protection only. The other four have no component and no value.
+
+The same appendix (items 1 and 2) removed 18 countries holding under 100 ha of mangroves, because
+its global model is not precise enough for areas that small. They are listed in the setting
+`coastal_protection_mangrove_small_area_excluded`. They were not estimated, so their mangrove
+component is missing too. Nine of them have a coral value, which stays and is labelled coral
+protection only. The other nine have no component and no value.
+
+**Coral reefs.** The coral component comes from Beck et al. (2018), staged as
+`coral_reefs_annual_expected_benefit_nfamara.xlsx`. The workbook's study-unit sheet (`Sheet4`)
+lists the study's 2,529 coastal study units, each with its country and its annual expected built
+capital avoided damaged (`BCD50_USD1`, 50% damage at 1 m depth) in 2011 US dollars. The model sums
+`BCD50_USD1` by country and never falls back to `BC_USD11` (protected built capital, which the
+workbook's legacy `Sheet1` country table carried at \$5,174,939,304.06 in 2011 USD). Countries
+whose study units sum to exactly zero remain missing rather than zero. On the staged workbook,
+`BCD50_USD1` sums to \$3,367,133,867.66 in 2011 USD across 80 positive countries, with 6 zero-sum
+countries (British Indian Ocean Territory, Dominica, Japan, Northern Mariana Islands, Seychelles,
+and United States Minor Outlying Islands) kept missing and 0 all-missing countries. The
+country values are keyed on country name rather than
+country code, so they are joined to the correspondence on the name and then reduced to one row
+per country before the currency conversion below.
+
+## Price
+
+No price is applied in this module. Both source tables are already monetary, which means the
+quantity and price stages are fused upstream and the attribution factor is one:
+
+$$
+\text{GEP}_{\text{coastal protection}} = Q \cdot P \cdot \lambda = \text{avoided damage} \times 1 \times 1
+$$
+
+The price adjustment is a currency-year alignment; the separate exposure adjustment follows below. The mangrove table is
+already in the base year's dollars and needs none. The coral table is in 2011 US dollars, so
+every value is multiplied once by the official unadjusted annual-average US CPI-U ratio between
+2019 and 2011 (BLS CPI-U, US city average, all items, not seasonally adjusted, 1982-84=100:
+2011 = 224.939, 2019 = 255.657, staged as `us_cpi_u_annual_bls.csv` and read via
+`annual_cpi_deflation_factor`). The values are dollars, not local currency, so one US factor
+carries every country. A per-country inflation rate would answer a different question.
+
+The coral benefit is damage avoided to built capital as it stood in 2011, and that capital grew by
+2019. Each country's coral value is therefore also multiplied by its real capital-stock growth
+between 2011 and 2019, from Penn World Table 11.0 (`rnna`, capital stock at constant national
+prices). Cuba and Puerto Rico have no capital stock in that table, so their ratio is real GDP growth
+from the World Bank (`NY.GDP.MKTP.KD`). The fallback list is a parameter, and no other country may
+use it. Growth of the national stock stands in for growth of the capital exposed on the coast. That
+proportionality is a stated assumption, not an observation of coastal development. A country with
+no ratio keeps its coral component missing, never scaled by 1, so its total holds only the
+components that are measured, and `coral_exposure_growth_missing_reason` says why. The ratios are
+staged as `coral_exposure_growth_2011_2019.csv` and read through `coral_exposure_growth_ratios`,
+which refuses a repeated country, a row for other years, an unknown source, a fallback outside the
+list, and a ratio that is not finite and positive. The mangrove value is already in 2019 and is not
+scaled.
+
+## Valuation
+
+The two components are joined on country and year, and the national value is the sum of the
+components that are measured. A component a table does not carry stays missing rather than zero.
+The source coral values cover 80 countries before the exposure-growth coverage restriction. Japan has reefs and is not among them, because its study
+units sum to zero, so a country's absence from a table is not evidence that the habitat gives no
+protection there. A
+zero the source table reports, such as zero mapped mangrove area, stays zero.
+
+Each row carries a coverage label, `coastal_protection_coverage`, naming what its total covers:
+mangrove and coral protection, coral protection only, or mangrove protection only. The coastal
+group decided that where coral protection is valued and the mangrove estimate is missing, the coral
+value stands and the row reads coral protection only. Because other habitats also protect coasts,
+a row with both components is still not all of nature's coastal protection, so the label states
+which of the two modelled components the total includes, not that the total is complete. A
+component measured on only some of a split country's sub-regions is called partial in the label.
+No country is in that shape on the staged data. Where neither component is measured, the label is
+missing along with the value.
+
+$$
+\text{GEP}_{\text{coastal protection},c} = V^{\text{mangrove}}_{c,2019} + V^{\text{coral}}_{c,2011} \cdot D_{2011 \rightarrow 2019} \cdot G_{c,2011 \rightarrow 2019}
+$$
+
+where $V^{\text{mangrove}}_{c,2019}$ is the country's annual mangrove protection value in 2019
+dollars, $V^{\text{coral}}_{c,2011}$ is its annual coral reef protection benefit in 2011 dollars,
+$D_{2011 \rightarrow 2019}$ is the US CPI factor between those years, and
+$G_{c,2011 \rightarrow 2019}$ is the country's real capital-stock (or, for Cuba and Puerto Rico, real
+GDP) growth ratio between them. The result is
+written as one row per country for the base year 2019, with the two components kept as separate
+columns beside the total so that either can be inspected on its own.
+
+The following figures are the verified historical CPI-only baseline, before exposure growth.
+They are retained for comparison and are not the updated method results.
+
+Historical 2019 USD totals on `BCD50_USD1` with official unadjusted annual-average BLS CPI-U
+(`255.657 / 224.939 = 1.136561467775708`) are \$34,227,031,880.43 combined (\$30,400,077,269.61
+mangroves, \$3,826,954,610.82 coral reefs, and \$30,849,783,431.89 across 39 both-component
+countries), a reduction of \$2,054,998,776.23 from the prior legacy `BC_USD11` baseline of
+\$36,282,030,656.66 (\$30,400,077,269.61 mangroves and \$5,881,953,387.05 coral reefs).
+
+## Known limitations
+
+Two properties of the calculation are worth stating because they affect coverage rather than
+arithmetic, and neither is silent once you know to look for it.
+
+The coral values are joined on country name, not on a code. A name carrying a value that the
+correspondence spells differently stops the run, so a valued coastal country cannot drop out of
+the join silently.
+
+Because the module consumes pre-valued tables, it cannot separate the physical extent of
+a habitat from the value assigned to it. A change in either the mapped habitat area or the damage
+function behind these tables enters here only as a changed national total.
+
+## Output
+
+`gep_calculation` writes `gep_by_country_base_year.csv` into its own task directory, holding the
+r250 identifiers and attributes, `year`, `coastal_protection_gep` (the known-component total),
+`coastal_protection_gep_mangrove`, `coastal_protection_gep_coral_reef`,
+`coastal_protection_gep_both_components` (the total where both components are measured) and
+`coastal_protection_coverage` (the coverage label), with `coral_reef_value_before_growth`,
+`coral_exposure_growth_ratio`, `coral_exposure_growth_source` and
+`coral_exposure_growth_missing_reason` beside them. The same columns are in
+`gep_by_country_base_year.gpkg` beside it, which carries the country boundaries for the map.
+
+## Historical coverage before exposure growth
+
+These counts describe the prior CPI-only calculation. The growth-adjusted counts must be
+read from its validated output before adoption.
+
+The published table is one row for each of the account's 250 countries, base year 2019, in 2019
+USD.
+
+| Column | Positive | Zero | Missing | Total |
+| --- | --- | --- | --- | --- |
+| Known-component total | 106 | 103 | 41 | \$34,227,031,880.43 |
+| Mangrove | 63 | 105 | 82 | \$30,400,077,269.61 |
+| Coral reef | 80 | 0 | 170 | \$3,826,954,610.82 |
+| Both components measured | 39 | 0 | 211 | \$30,849,783,431.89 |
+
+| Coverage label | Countries |
+| --- | --- |
+| mangrove and coral protection | 39 |
+| coral protection only | 41 |
+| mangrove protection only | 129 |
+| missing (no component measured) | 41 |
+
+Remaining zeros are carried from the source mangrove table, which records zero area for 105
+countries that its analysis did not exclude. For 103 of the 105 the coral table has no row, so
+their total is zero and reads mangrove protection only. That includes landlocked and temperate countries such as Austria and the Netherlands, where
+the label reflects which tables list the country rather than any coral value. A missing value
+means the data to compute it is absent.
+
+## Reproduction of the historical CPI-only baseline
+
+An independent decimal-arithmetic reconstruction of all 250 country rows directly from the
+mangrove table (`data_mangroves_2019.xlsx`), the 2,529 coral study-unit rows on `BCD50_USD1`
+(`Sheet4` of `coral_reefs_annual_expected_benefit_nfamara.xlsx`), the `ee_r264` country
+correspondence, the official unadjusted annual-average BLS CPI-U ratio
+(`255.657 / 224.939 = 1.136561467775708`), and the 24 mangrove exclusions (6 geospatial errors and
+18 under-100-ha countries) matches every country's mangrove value (\$30,400,077,269.61), coral
+value (\$3,826,954,610.82), combined total (\$34,227,031,880.43), both-components total
+(\$30,849,783,431.89), and missingness mask. The upstream habitat models are not rerun. The
+verified global totals round to the authors' reported \$3.827 billion coral and \$34.227 billion
+combined figures.
+
+## What is open
+
+- The saved Final Push Results spreadsheet still holds legacy `BC_USD11` (\$36.282 billion) plus 16
+  unsupported zeros where the library reports missing values. No revised author country table has
+  been supplied for country-level comparison against that spreadsheet (the approved source
+  arithmetic itself is independently verified from the staged workbooks).

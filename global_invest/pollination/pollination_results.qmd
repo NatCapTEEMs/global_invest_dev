@@ -1,37 +1,144 @@
-# **Ecosystem Service: crop provision, a provisioning service of crop** 
+---
+format:
+  html:
+    embed-resources: true
+    standalone: true
+execute:
+  echo: false          # results report shows tables/figures, not code
+  warning: false
+---
 
-Main contributors: Marta Sylla, Lijing Wang,  Ryan McWay
+# Pollination Results
 
-This section outlines how we assess and value food provision as an ecosystem service within the GEP framework. The analysis focuses specifically on food provision provided by terrestrial ecosystems. This analysis does not include any aquatic ecosystem; aquaculture/fisheries is covered in a different section of the GEP manuscript. By estimating and valuing crop provision, we aim to capture the ecosystem contribution to commercial crop agricultural practices. 
+```{python}
+#| output: false
 
-Crop production is defined as a contribution of the ecosystem to agricultural production of crops (United Nations et al., 2021). The contribution of the ecosystem has effective biophysical impact and consecutive economic influence. Researchers often applied these two perspectives: biophysical and economic. Biophysical perspective starts at looking at the biophysical processes or biological production functions and tries to disentangle ecosystem and human contributions. Very often the common units of energy or biomass, water inputs are used. In the economic perspective, the common monetary units are used.  Crop production belongs to the provisioning group of ecosystem services (CICES Version 5.1), as well as is characterized as material contribution by the classification suggested to the concept of nature contributions to people (Brauman et al 2020). 
+### SETUP CODE: Runs the whole model if it doesn't exist, else loads the results.
 
-This is a final product that enters the economy via the agricultural sector. Further modifications or processing of the initial/raw products are included in the GDP of the economic sector of Agriculture, Forestry, Fishing and Hunting, but also other sectors down the value chain. It should be noted, however, that according to the global study farmers receive, on average,  27% of the money consumers spend on food eaten at home, while they receive a significantly smaller share of the expenditure on food consumed outside home (Yi et al., 2021). This percentage varies across countries and regions, as well as changes with the quality of the raw product.
+import os
+import pandas as pd
+import hazelbean as hb
 
-**Data and Methods** 
+from global_invest.pollination import pollination_initialize
 
-We estimate gross ecosystem product (GEP) for crop provision for the year 2019 as:   
-GEP crop RRc,k,t=c,k,tGPVc,k,tλc,t10
+if __name__ == '__main__':
 
-, where 
+    p = hb.ProjectFlow()
+    p.project_name = 'gep_pollination'
+    # The rendering task passes the project it is reporting on; the home path is the
+    # fallback for someone opening this qmd directly.
+    p.project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
+        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', p.project_name))
+    p.set_project_dir(p.project_dir)
 
-RRc,k,t is  the agricultural resource rent for country c, crop item k and given year t, 
+    pollination_initialize.build_gep_service_calculation_task_tree(p)
 
-GPVk,t is the FAO’s  gross production value for country c, crop item k and given year ,
+    p.results = {}
 
-λc,t10 is the CWON land rent representing ecosystem contribution for country c, decade t10, 
+    hb.log('Created ProjectFlow object at ' + p.project_dir + '\n    from script ' + p.calling_script + '\n    with base_data set at ' + p.base_data_dir)
+    p.execute()
+```
 
-This value is aggregated at the national level for a given year (in this case, 2019). The  summation can represent global GEP for food provision when aggregated across all countries, crop items and year.
+```{python}
+#| output: false
 
-This formula and method follows the Changing Wealth of Nations method presented in the [2024 report](https://documents1.worldbank.org/curated/en/099100824155021548/pdf/P178446-7dfe6e92-9cf0-4d24-ad25-20b1320904c2.pdf) (World Bank, 2024). Lambda (λ) is “proxied by land cost shares provided by the International Agricultural Productivity database for each country and each decade. For countries where rental rates vary across decades, annual values are assumed to be constant within each decade”  (World Bank, 2024). Agricultural land is further subdivided into pasture or cropland, therefore land rates are disaggregated into livestock or crop production. We do not distinguish between organic and non-organic farming, as well as intensive/extensive types of farming. In the CWON report of 2021 (Source: CWON 2021: Methods and Data, p. 48\) the pastures were divided into intensive and extensive pastureland and the rental rates for extensive pasture were twice as high as for intensive. The rental rates for intensive pasture and cropland were the same. However, the data was provided by regions of several countries clustered together. Therefore, the CWON 2024 methodology constitutes a major improvement in terms of accuracy and timeframe, losing the artificially doubling the rent for extensive pastureland. 
+from global_invest import utilities
 
-**Validation**
+### DISPLAY SETUP CODE
 
-The applied method follows the CWON methodology for estimating the value of natural capital rents. For agriculture, the natural resource is land and the crop rents represent ecosystem contribution. We compared our results with the CWON 2024 for global results for the year 2019\. CWON’s results are about 5% lower than ours, even though we use the same input data and values for lambda. 
+import matplotlib.pyplot as plt
+import pandas as pd
+import os
+import hazelbean as hb
 
-**References:**
+pd.set_option('display.float_format', '{:,.2f}'.format)
+pd.set_option('display.max_rows', 1000)
+from IPython.display import Image, display
 
-1. K.A. Brauman, L.A. Garibaldi, S. Polasky, Y. Aumeeruddy-Thomas, P.H.S. Brancalion, F. DeClerck, U. Jacob, M.E. Mastrangelo, N.V. Nkongolo, H. Palang, N. Pérez-Méndez, L.J. Shannon, U.B. Shrestha, E. Strombom, & M. Verma,Global trends in nature’s contributions to people, *Proc. Natl. Acad. Sci. U.S.A.* 117 (51) 32799-32805, [https://doi.org/10.1073/pnas.2010473117](https://doi.org/10.1073/pnas.2010473117) (2020).   
-2. Yi, J., Meemken, EM., Mazariegos-Anastassiou, V. *et al.* Post-farmgate food value chains make up most of consumer food expenditures globally. *Nat Food* **2**, 417–425 (2021). [https://doi.org/10.1038/s43016-021-00279-9](https://doi.org/10.1038/s43016-021-00279-9)  
-3. World Bank (2024). The Changing Wealth of Nations: Revisiting the Measurement of Comprehensive Wealth. [https://documents1.worldbank.org/curated/en/099100824155021548/pdf/P178446-7dfe6e92-9cf0-4d24-ad25-20b1320904c2.pdf](https://documents1.worldbank.org/curated/en/099100824155021548/pdf/P178446-7dfe6e92-9cf0-4d24-ad25-20b1320904c2.pdf)   
-4. United Nations et al. (2021). System of Environmental-Economic Accounting— Ecosystem Accounting (SEEA EA). White cover publication, pre-edited text subject to official editing. Available at: https://seea.un.org/ecosystem-accounting.
+service_label = 'pollination'
+
+for k, v in p.results[service_label].items():
+    if not str(v).lower().endswith(('.csv', '.parquet')):
+        continue
+    df = hb.df_read(v)
+    setattr(p, k, df)
+
+    if k == 'gep_by_country_base_year':
+        total_pollination_value = df['pollination_gep'].sum()
+        p.gep_by_country_base_year_table = df[['iso3_r250_name', 'pollination_gep']]
+
+        if 'income_grp' in df.columns:
+            p.gep_by_income_grp_base_year_table = df.groupby('income_grp', as_index=False)['pollination_gep'].sum()
+        if 'region_un' in df.columns:
+            p.gep_by_region_un_base_year_table = df.groupby('region_un', as_index=False)['pollination_gep'].sum()
+        if 'continent' in df.columns:
+            p.gep_by_continent_base_year_table = df.groupby('continent', as_index=False)['pollination_gep'].sum()
+        if 'subregion' in df.columns:
+            p.gep_by_subregion_base_year_table = df.groupby('subregion', as_index=False)['pollination_gep'].sum()
+
+        # The report task's own directory, which is where the page reads its figures back from.
+        out_dir = utilities.report_dir()
+        hb.create_directories(out_dir)
+        p.gep_by_country_base_year_table.to_csv(os.path.join(out_dir, 'gep_by_country_base_year_table.csv'), index=False)
+        hb.df_write(p.gep_by_income_grp_base_year_table, os.path.join(out_dir, 'gep_by_income_grp_base_year_table.csv'))
+        hb.df_write(p.gep_by_region_un_base_year_table, os.path.join(out_dir, 'gep_by_region_un_base_year_table.csv'))
+        hb.df_write(p.gep_by_continent_base_year_table, os.path.join(out_dir, 'gep_by_continent_base_year_table.csv'))
+        hb.df_write(p.gep_by_subregion_base_year_table, os.path.join(out_dir, 'gep_by_subregion_base_year_table.csv'))
+
+        import numpy as np
+        import matplotlib as mpl
+
+        gpkg_path = p.results[service_label]['gep_by_country_base_year'].replace('.csv', '.gpkg')
+        gdf = hb.read_vector(gpkg_path)
+        gdf = gdf[['iso3_r250_id', 'iso3_r250_name', 'pollination_gep', 'geometry']]
+
+        borders = gdf.copy()
+        borders['geometry'] = borders['geometry'].boundary
+
+        norm = mpl.colors.LogNorm(vmin=gdf['pollination_gep'][gdf['pollination_gep'] > 0].min(), vmax=gdf['pollination_gep'].max())
+
+        fig, ax = plt.subplots(figsize=(15, 10))
+        gdf.plot(column='pollination_gep', cmap='OrRd', legend=False, norm=norm, ax=ax)
+        borders.plot(ax=ax, color='black', linewidth=0.5)
+
+        sm = plt.cm.ScalarMappable(cmap='OrRd', norm=norm)
+        sm._A = []
+        cbar = fig.colorbar(sm, ax=ax, orientation='vertical', fraction=0.03, pad=0.02)
+        cbar.set_label("Gross Ecosystem Product (GEP) in Base Year")
+        cbar.ax.yaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda x, _: f'{int(x):,}'))
+
+        ax.set_title('Pollination GEP by Country in Base Year')
+        ax.set_axis_off()
+        plt.savefig(os.path.join(out_dir, 'gep_by_country_base_year_map.png'), bbox_inches='tight', dpi=300)
+        plt.close()
+```
+
+The analysis finds that insect pollination generates a total gross ecosystem product of $`{python} f"{total_pollination_value:,.2f}"` in the base year (`{python} f"{int(p.gep_base_year)}"`). The value raster carries crop prices and per-crop pollination dependence already, so the per-country value is a direct spatial sum. Below we present the results in various aggregations, ending with the GEP by country in the base year.
+
+## GEP by Country in Base Year, mapped
+
+```{python}
+display(Image(os.path.join(utilities.report_dir(), 'gep_by_country_base_year_map.png')))
+```
+
+## GEP by Income Group in Base Year
+```{python}
+display(p.gep_by_income_grp_base_year_table)
+```
+## GEP by Region in Base Year
+```{python}
+display(p.gep_by_region_un_base_year_table)
+```
+## GEP by Continent in Base Year
+```{python}
+display(p.gep_by_continent_base_year_table)
+```
+## GEP by Subregion in Base Year
+```{python}
+display(p.gep_by_subregion_base_year_table)
+```
+
+## GEP by Country in Base Year
+```{python}
+display(p.gep_by_country_base_year_table)
+```

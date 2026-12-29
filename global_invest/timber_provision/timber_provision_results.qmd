@@ -1,0 +1,125 @@
+---
+format:
+  html:
+    embed-resources: true
+    standalone: true
+execute:
+  echo: false          # results report shows tables/figures, not code
+  warning: false
+---
+
+# Timber Provision Results
+
+```{python}
+#| output: false
+
+### SETUP CODE: loads the published table. Rendering is driven by the gep_result task, which
+### passes the project it is reporting on through PROJECTFLOW_ROOT; the home path is the fallback
+### for someone opening this qmd directly.
+
+import os
+import pandas as pd
+import hazelbean as hb
+
+from global_invest.timber_provision import timber_provision_tasks
+
+if __name__ == '__main__':
+
+    project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
+        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', 'gep_timber_provision'))
+    p = hb.ProjectFlow(project_dir=project_dir)
+    # The es_parameters references (the Forestry anchor among them) and the country layer.
+    timber_provision_tasks.publish_inputs(p)
+    gep_table_path = os.path.join(project_dir, 'intermediate', 'gep_calculation',
+                                  'gep_by_country_base_year.csv')
+    if not hb.path_exists(gep_table_path):
+        raise FileNotFoundError('No published timber table at ' + gep_table_path
+                                + '. Run the timber provision GEP tree first.')
+```
+
+```{python}
+#| output: false
+
+### DISPLAY SETUP CODE
+
+import pandas as pd
+import os
+import hazelbean as hb
+
+pd.set_option('display.float_format', '{:,.2f}'.format)
+pd.set_option('display.max_rows', 1000)
+
+service_label = 'timber_provision'
+
+df = hb.df_read(gep_table_path)
+headline = df['timber_provision_gep']
+total_tp = headline.sum()
+n_positive, n_zero, n_missing = int((headline > 0).sum()), int((headline == 0).sum()), int(headline.isna().sum())
+fuelwood_part = df['timber_provision_gep_fuelwood_part'].sum()
+industrial_part = df['timber_provision_gep_industrial_part'].sum()
+spatial = df['timber_provision_gep_spatial']
+total_spatial = spatial.sum()
+n_spatial_positive = int((spatial > 0).sum())
+# The spatial column against its anchor, the committed Forestry per-country table. A country the
+# anchor does not cover is stored as zero in the spatial column, which is not a measured zero.
+anchor = hb.df_read(str(p.get_path(p.timber_provision_gep_path))).set_index('iso3_r250_label')['forestry_gep']
+spatial_by_label = df.set_index('iso3_r250_label')['timber_provision_gep_spatial']
+n_no_anchor = int(anchor.reindex(spatial_by_label.index).isna().sum())
+anchor_max_difference = (spatial_by_label - anchor.reindex(spatial_by_label.index)).abs().max()
+p.gep_by_country_base_year_table = df[['iso3_r250_name', 'timber_provision_gep']]
+```
+
+The account's timber value, `timber_provision_gep`, is the World Bank's Changing Wealth of Nations 2024 forest rent for 2019, computed as CWoN's timber revenue times its rental rate: $`{python} f"{total_tp:,.0f}"` across `{python} f"{n_positive}"` countries with a value, `{python} f"{n_zero}"` zeros, and `{python} f"{n_missing}"` countries left missing because CWoN's tables carry no revenue or rate for them. CWoN builds this rent from the revenue of wood fuel and industrial roundwood together, so fuelwood is already inside it. An approximate split puts $`{python} f"{fuelwood_part:,.0f}"` on fuelwood and $`{python} f"{industrial_part:,.0f}"` on industrial roundwood. The map and tables below show this figure.
+
+The spatial construction the shared sheet carried before the account adopted the CWoN rent is kept beside it as a comparison column, `timber_provision_gep_spatial`. It is the zonal sum of the Forestry pipeline's value raster, the net return after harvest and transport costs, and it totals $`{python} f"{total_spatial:,.0f}"` across `{python} f"{n_spatial_positive}"` countries. It stores zero for the `{python} f"{n_no_anchor}"` countries its anchor, the committed Forestry per-country table, does not cover. Those zeros mark missing coverage, not a measured absence of timber value. On the countries the anchor covers, the column agrees with it within recorded precision, not exactly: the largest per-country difference is $`{python} f"{anchor_max_difference:,.2f}"`. It is not the account's figure, and the two columns must not be added.
+
+## GEP by Country in Base Year, mapped
+
+```{python}
+#| output: false
+
+from global_invest import utilities
+
+# The service's own value column, not merely the first one ending in _gep: water_supply
+# writes several and the wrong one would map a component as though it were the total.
+map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.columns
+                    else [c for c in df.columns if c.endswith('_gep')][0])
+map_png_path = os.path.join(utilities.report_dir(),
+                            f'{service_label}_gep_by_country_base_year_map.png')
+map_png_path = utilities.plot_gep_choropleth(
+    df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
+    title=f'{service_label} GEP by country', label=map_value_column)
+
+# The account read by region and by income group, which a country table cannot show.
+summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
+```
+
+```{python}
+from IPython.display import Image
+Image(map_png_path) if map_png_path else 'No positive value to map.'
+```
+
+## GEP by Income Group in Base Year
+```{python}
+summary_tables.get('income_grp', 'No income group column in this table.')
+```
+
+## GEP by Region in Base Year
+```{python}
+summary_tables.get('region_un', 'No UN region column in this table.')
+```
+
+## GEP by Continent in Base Year
+```{python}
+summary_tables.get('continent', 'No continent column in this table.')
+```
+
+## GEP by Subregion in Base Year
+```{python}
+summary_tables.get('subregion', 'No subregion column in this table.')
+```
+
+## GEP by Country in Base Year
+```{python}
+p.gep_by_country_base_year_table
+```

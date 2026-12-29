@@ -1,199 +1,161 @@
+"""Extractive-materials GEP tasks: the mineral-rent share of GDP, valued on the r250 rows.
+
+This layer owns every file read and write. The science it calls lives in
+extractive_materials_provision_functions, which never opens a file.
+"""
 import os
-import sys
-import pandas as pd
+
 import hazelbean as hb
-import subprocess
-import csv
+import pandas as pd
 
-from global_invest.extractive_materials_provision import extractive_materials_provision_initialization
-from global_invest.extractive_materials_provision import extractive_materials_provision_functions
+from global_invest import utilities
+from global_invest.extractive_materials_provision import extractive_materials_provision_functions as emf
 
+# Mineral rents already represent nature's contribution, so the full rent is valued with no
+# further attribution factor.
+MINERAL_RENT_GEP_FACTOR = 1.0
+MINERAL_RENT_SIGNATURE = 'full_mineral_rent_signature.json'
+# The World Bank CSVs ship UTF-8 with a byte-order mark, which -sig strips (EE spec).
+WORLD_BANK_CSV_ENCODING = 'utf-8-sig'
+
+
+def publish_inputs(p):
+    """Every task's first line: the mineral-rents valuation's es_config row (defaults layer -- a caller-set value wins)
+    plus the shared country references and the results registry."""
+    utilities.hydrate_es_config(p, 'extractive_materials_provision', log=hb.log)
+    utilities.hydrate_es_parameters(p, 'extractive_materials_provision', log=hb.log)
+    utilities.initialize_country_paths(p, simplified='30sec')
+    if not hasattr(p, 'results'):
+        p.results = {}
+    return p
 
 def extractive_materials_provision(p):
     """
-    Parent task for commercial agriculture.
+    Parent task for extractive materials provision.
     """
-    p.wb_mineral_input_ref_path = os.path.join(p.base_data_dir, 'extractive_materials_provision', 'API_NY.GDP.MINR.RT.ZS_DS2_en_csv_v2_6559.csv')
-    p.wb_GDP_ref_path = os.path.join(p.base_data_dir, 'extractive_materials_provision', "API_NY.GDP.MKTP.CD_DS2_en_csv_v2_130122.csv")
+    publish_inputs(p)
+    pass  # Inputs resolve in publish_inputs.
 
 def gep_preprocess(p):
+    """Preprocessing placeholder, not implemented and not meant to be run by users.
+
+    A preprocess task's output is an input to the model, saved at the canonical project
+    attribute p.extractive_materials_provision_input_path and promoted to the base_data_dir
+    users receive.
     """
-    Preprocessing tasks are assumed NOT to be run by the user. Instead, it is assumed that the output of a preprocess
-    task is an input to the actual model, saved at the canonical project attribute p.extractive_materials_provision_input_path.
-    These are preprocessing tasks are still provided for reference, but are not intended to be run directly by the user.
-    We will "promote" the data outputed by a preprocess task to the base_data_dir provided to users.
-    """
+    publish_inputs(p)
+    if not p.run_this:
+        return p
     pass # NYI
 
 def gep_calculation(p):
-    """ GEP calculation task for commercial agriculture."""
-    # Define at least the primary output for the service, which for this project is gep_by_country_base_year.   
+    """GEP calculation task for extractive materials provision.
+
+    Mineral rents (percent of GDP) times GDP times the attribution factor, per country and
+    year, with the base-year rows split out for the map and the report.
+    """
+    publish_inputs(p)
+    # Define at least the primary output for the service, which for this project is gep_by_country_base_year.
     service_results = {}
-    p.results['extractive_materials_provision'] = service_results  
-    p.results['extractive_materials_provision']['gep_by_country_base_year'] = os.path.join(p.cur_dir, "gep_by_country_base_year.csv")
-    
+    p.results['extractive_materials_provision'] = service_results
+    service_results['gep_by_country_base_year'] = os.path.join(p.cur_dir, "gep_by_country_base_year.csv")
+
     # Optional additional results.
-    p.results['extractive_materials_provision']['gep_by_country_year_mineral'] = os.path.join(p.cur_dir, "gep_by_country_year_mineral.csv")
-    p.results['extractive_materials_provision']['gep_by_country_year'] = os.path.join(p.cur_dir, "gep_by_country_year.csv")
-    p.results['extractive_materials_provision']['gep_by_year'] = os.path.join(p.cur_dir, "gep_by_year.csv")
-            
-    # Check if all results exist
-    if hb.path_all_exist(list(service_results.values())):
-        hb.log("All results already exist. Skipping GEP calculation for commercial agriculture.")
-    else:
-        hb.log("Starting GEP calculation for commercial agriculture.")
-        
-        # Optimization here,
-        # p.gdf_countries = hb.read_vector(p.gdf_countries)
-        p.gdf_countries = hb.read_vector(p.gdf_countries_simplified)
+    service_results['gep_by_country_year_mineral'] = os.path.join(p.cur_dir, "gep_by_country_year_mineral.csv")
+    service_results['gep_by_country_year'] = os.path.join(p.cur_dir, "gep_by_country_year.csv")
+    service_results['gep_by_year'] = os.path.join(p.cur_dir, "gep_by_year.csv")
 
+    if not p.run_this:
+        return p
+    gpkg_path = hb.replace_ext(service_results['gep_by_country_base_year'], 'gpkg')
+    xlsx_path = hb.replace_ext(service_results['gep_by_year'], 'xlsx')
+    # The country list and the map boundaries shape the published table and the map as much as
+    # the two World Bank series do, so a change to either invalidates the outputs.
+    signature = {
+        'settings': {'mineral_rent_factor': MINERAL_RENT_GEP_FACTOR,
+                     'base_year': int(p.gep_base_year), 'method': 'full-rent-v1'},
+        'inputs': {name: utilities.file_fingerprint(getattr(p, name))
+                   for name in ('gep_attribution_input_path', 'gep_quantity_input_path',
+                                'df_countries_csv_path', 'gdf_countries_vector_simplified_path')},
+    }
+    signature_path = os.path.join(p.cur_dir, MINERAL_RENT_SIGNATURE)
+    reason = utilities.outputs_reuse_reason(
+        list(service_results.values()) + [xlsx_path, gpkg_path], signature, signature_path)
+    if reason is None:
+        hb.log('extractive_materials_provision reuses its gep outputs: the signature is unchanged.')
+        return
+    hb.log('extractive_materials_provision recomputes its gep, %s' % reason)
+    # The signature is the claim that every output matches it. Removing it before the first
+    # write means a run that stops part way leaves outputs that the next run recomputes.
+    if hb.path_exists(signature_path):
+        os.remove(signature_path)
+    hb.log("Starting GEP calculation for extractive materials provision.")
 
-        # 1. Read and process data
-        df_mineral_values = extractive_materials_provision_functions.read_mineral_values(p.wb_mineral_input_ref_path)
+    base_year = int(p.gep_base_year)
+    df_mineral_values = emf.world_bank_wide_to_long(
+        pd.read_csv(p.gep_attribution_input_path, encoding=WORLD_BANK_CSV_ENCODING), 'mineral_rent')
+    df_gdp_values = emf.world_bank_wide_to_long(
+        pd.read_csv(p.gep_quantity_input_path, encoding=WORLD_BANK_CSV_ENCODING), 'GDP_currentUSD')
 
-        df_gdp_values = extractive_materials_provision_functions.read_GDP_values(p.wb_GDP_ref_path)
+    df_gep_by_country_year_mineral = df_mineral_values.merge(
+        df_gdp_values, on=['Country Code', 'year'], how='left')
+    df_gep_by_country_year_mineral['extractive_materials_provision_gep'] = emf.mineral_rent_gep(
+        df_gep_by_country_year_mineral['mineral_rent'],
+        df_gep_by_country_year_mineral['GDP_currentUSD'], MINERAL_RENT_GEP_FACTOR)
+    # 'Value' is the column group_countries aggregates and the results report plots.
+    df_gep_by_country_year_mineral['Value'] = df_gep_by_country_year_mineral['extractive_materials_provision_gep']
+    df_gep_by_country_year_mineral.drop_duplicates(subset=['Country Code', 'year'], inplace=True)
 
+    # One row per country: r264 splits large countries, so the correspondence is
+    # collapsed before the join.
+    ee_r264_to_250 = utilities.collapse_countries_to_r250(p.df_countries)
+    df_gep_by_country_year_mineral = hb.df_merge(ee_r264_to_250, df_gep_by_country_year_mineral, how='left', left_on='iso3_r250_label', right_on='Country Code')
 
-        df_mineral_gdp_values = df_mineral_values.merge(df_gdp_values, on=['Country Code', 'year'], how='left')
+    df_gep_by_country_year = df_gep_by_country_year_mineral.copy()
+    df_gep_by_country_base_year = df_gep_by_country_year.loc[df_gep_by_country_year['year'] == base_year].copy()
+    df_gep_by_year = utilities.sum_countries_to_year(df_gep_by_country_year, 'Value')
+    # A year in which no country reports a value is unknown, not zero: the 1960s carry no
+    # mineral rents at all, and a plain sum writes them as 0.
+    reported_years = df_gep_by_country_year.loc[df_gep_by_country_year['Value'].notna(), 'year'].unique()
+    df_gep_by_year.loc[~df_gep_by_year['year'].isin(reported_years), 'Value'] = float('nan')
 
-        df_mineral_gdp_values['extractive_materials_provision_gep'] = (df_mineral_gdp_values['mineral_rent'] / 100) * df_mineral_gdp_values['GDP_currentUSD']*0.49
+    # Write to CSVs
+    hb.df_write(df_gep_by_country_year_mineral, service_results['gep_by_country_year_mineral'])
+    hb.df_write(df_gep_by_country_year, service_results['gep_by_country_year'])
+    utilities.write_gep_by_country(
+        p, df_gep_by_country_base_year[utilities.published_country_columns(
+            df_gep_by_country_base_year, 'extractive_materials_provision')],
+        service_results['gep_by_country_base_year'])
+    hb.df_write(df_gep_by_year, service_results['gep_by_year'], handle_quotes='all')
+    hb.df_write(df_gep_by_year, xlsx_path, handle_quotes='all')
 
-        df_mineral_gdp_values['Value'] = df_mineral_gdp_values['extractive_materials_provision_gep']
+    # Map only: the r264-expanded boundaries, each sub-region carrying its country's value. The
+    # table above holds one row per country, so the country value reaches every r264 polygon of
+    # that country through the correspondence; nothing is divided, and the table still counts
+    # each country once.
+    r264_to_country = p.df_countries[['ee_r264_id', 'iso3_r250_label']].drop_duplicates('ee_r264_id')
+    country_values = df_gep_by_country_base_year.drop(
+        columns=[c for c in df_gep_by_country_base_year.columns if c.startswith('ee_r264')])
+    df_map_values = r264_to_country.merge(country_values, on='iso3_r250_label', how='left')
+    gdf_gep_by_country_base_year = hb.df_merge(p.gdf_countries_simplified, df_map_values, how='outer', left_on='ee_r264_id', right_on='ee_r264_id')
+    gdf_gep_by_country_base_year.to_file(gpkg_path, driver='GPKG')
+    utilities.write_outputs_signature(signature, signature_path)
 
-        df_gep_by_country_year_mineral = df_mineral_gdp_values.copy()
-
-        df_gep_by_country_year_mineral.drop_duplicates(subset=['Country Code', 'year'], inplace=True)
-        
-        # Drop repeated ids in df_countries
-        ee_r264_to_250 = p.df_countries.copy()
-        ee_r264_to_250 = ee_r264_to_250[ee_r264_to_250['ee_r264_label'] == ee_r264_to_250['iso3_r250_label']]
-        
-        cols_to_keep = [
-            'ee_r264_id',	
-            'iso3_r250_id',
-            'ee_r264_label',
-            'iso3_r250_label',
-            'ee_r264_name',
-            'iso3_r250_name',
-            'continent',
-            'region_un',
-            'region_wb',
-            'income_grp',
-            'subregion',
-        ]
-
-        ee_r264_to_250.drop([i for i in ee_r264_to_250.columns if i not in cols_to_keep], axis=1, inplace=True, errors='ignore')
-        # ee_r264_to_250 = ee_r264_to_250[cols_to_keep]
-        
-        # Merge so it has all the good labels from the  
-        df_gep_by_country_year_mineral = hb.df_merge(ee_r264_to_250, df_gep_by_country_year_mineral, how='left', left_on='iso3_r250_label', right_on='Country Code')
-        
-        # Rename value to extractive_materials_provision_gep
-
-        df_gep_by_country_year =  df_gep_by_country_year_mineral.copy()
-        
-        df_gep_by_country_base_year = df_gep_by_country_year.loc[df_gep_by_country_year['year'] == 2019].copy()
-
-        df_gep_by_year = extractive_materials_provision_functions.group_countries(df_gep_by_country_year)
-
-        
-        # Write to CSVs
-        hb.df_write(df_gep_by_country_year_mineral, p.results['extractive_materials_provision']['gep_by_country_year_mineral'])
-        hb.df_write(df_gep_by_country_year, p.results['extractive_materials_provision']['gep_by_country_year'])
-        hb.df_write(df_gep_by_country_base_year, p.results['extractive_materials_provision']['gep_by_country_base_year'])   
-        hb.df_write(df_gep_by_year, p.results['extractive_materials_provision']['gep_by_year'], handle_quotes='all')
-        hb.df_write(df_gep_by_year, hb.replace_ext(p.results['extractive_materials_provision']['gep_by_year'], 'xlsx'), handle_quotes='all')
-
-
-        # Use geopandas to merge the df_gep_by_country_base_year with the  to get the country names and other attributes
-        gdf_gep_by_country_base_year = hb.df_merge(p.gdf_countries_simplified, df_gep_by_country_base_year, how='outer', left_on='ee_r264_id', right_on='ee_r264_id')
-        gdf_gep_by_country_base_year.to_file(p.results['extractive_materials_provision']['gep_by_country_base_year'].replace('.csv', '.gpkg'), driver='GPKG')
-
-        # Then sum the values across all countries. 
-        value_gep_base_year = df_gep_by_country_base_year['extractive_materials_provision_gep'].sum()
-        
-        hb.log(f"Total GEP value for base year 2019: {value_gep_base_year}")
-        
-        return value_gep_base_year
+    value_gep_base_year = df_gep_by_country_base_year['extractive_materials_provision_gep'].sum()
+    hb.log(f"Total GEP value for base year {base_year}: {value_gep_base_year}")
+    return value_gep_base_year
 
 def gep_result(p):
-    """Display the results of the GEP calculation."""
-    
-    # Set the quarto path to wherever the current script is running. This means that the environment used needs to have quarto, which may not be true on e.g. codespaces.
-    os.environ['QUARTO_PYTHON'] = sys.executable
-    
-    # Get the  list of current services run
-    services_run = list(p.results.keys())
-    
-    # Additional groupbys = []
-    
-    # Imply from the service name the file_path for the results_qmd
-    module_root = hb.get_projectflow_module_root()
-    
-    for service_label in services_run:
-        results_qmd_path = os.path.join(module_root, service_label, f'{service_label}_results.qmd')    
-        results_qmd_project_path = os.path.join(p.cur_dir, f'{service_label}_results.qmd')
-        hb.create_directories(results_qmd_project_path)  # Ensure the directory exists   
-        
-        # Copy it to the project dir for cmd line processing (but will be removed again later because it makes confusion when people try to edit it and then rerun the script which won't of course update the results.)
-        hb.path_copy(results_qmd_path, results_qmd_project_path)
-        
-        
-        quarto_command = f"quarto render {results_qmd_project_path}"
-        hb.log(f"Running quarto command: {quarto_command}")     
+    """Render the results report(s). Shared implementation in utilities."""
+    publish_inputs(p)
+    if not p.run_this:
+        return p
+    utilities.render_service_results(p)
 
-        """Run quarto with debug information"""
-        # Set environment for more verbose output
-        env = os.environ.copy()
-        env['QUARTO_LOG_LEVEL'] = 'DEBUG'
-        
-        cmd = ['quarto', 'render', results_qmd_project_path, '--verbose']
-        
-        # print(f"Running command: {' '.join(results_qmd_project_path)}")
-        print(f"Working directory: {os.getcwd()}")
-        print(f"File exists: {os.path.exists(results_qmd_project_path)}")
-        
-        
-        
-        process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,  # Combine stderr into stdout
-            text=True,
-            bufsize=1,  # Line buffering
-            universal_newlines=True
-        )
-        
-        # Read line by line as they come
-        while True:
-            line = process.stdout.readline()
-            if not line and process.poll() is not None:
-                break
-            if line:
-                print(line.rstrip())
-                sys.stdout.flush()  # Force immediate display
-        # remove results_qmd_project_path
-        hb.path_remove(results_qmd_project_path)
-        
-def gep_load_results(p):
-    
-    # Learn the paths by creating a temp task treep
-    p_temp = hb.ProjectFlow()
-    extractive_materials_provision_initialization.build_gep_service_calculation_task_tree(p_temp)
-    p_temp.set_all_tasks_to_skip_if_dir_exists()
-    p_temp.execute()
-    
-    print(p_temp.results)
-    pass
-        
 def gep_results_distribution(p):
-    """Distribute the results of the GEP calculation."""
-    # This task is intended to copy the results to the output directory.
-    hb.log("Distributing GEP results...")
-    
-    for key, value in p.results['extractive_materials_provision'].items():
-        output_path = os.path.join(p.output_dir, key)
-        hb.path_copy(value, output_path)
-        hb.log(f"Distributed {key} to {output_path}")
-    
-    hb.log("GEP results distribution complete.")
+    """Copy this service's results into the output directory. Shared implementation in
+    utilities."""
+    publish_inputs(p)
+    if not p.run_this:
+        return p
+    utilities.distribute_results(p, 'extractive_materials_provision')

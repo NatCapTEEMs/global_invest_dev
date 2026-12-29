@@ -1,0 +1,116 @@
+---
+format:
+  html:
+    embed-resources: true
+    standalone: true
+execute:
+  echo: false          # results report shows tables/figures, not code
+  warning: false
+---
+
+# Water Quality Results
+
+```{python}
+#| output: false
+
+### SETUP CODE: loads the published table. Rendering is driven by the gep_result task, which
+### passes the project it is reporting on through PROJECTFLOW_ROOT; the home path is the fallback
+### for someone opening this qmd directly.
+
+import os
+import pandas as pd
+import hazelbean as hb
+
+from global_invest import utilities
+
+if __name__ == '__main__':
+
+    project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
+        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', 'gep_water_quality'))
+    p = hb.ProjectFlow(project_dir=project_dir)
+    utilities.initialize_country_paths(p)
+    gep_table_path = os.path.join(project_dir, 'intermediate', 'gep_calculation',
+                                  'gep_by_country_base_year.csv')
+    if not hb.path_exists(gep_table_path):
+        raise FileNotFoundError('No published water quality table at ' + gep_table_path
+                                + '. Run the water quality GEP tree first.')
+```
+
+```{python}
+#| output: false
+
+### DISPLAY SETUP CODE
+
+import pandas as pd
+import os
+import hazelbean as hb
+
+pd.set_option('display.float_format', '{:,.2f}'.format)
+pd.set_option('display.max_rows', 1000)
+
+service_label = 'water_quality'
+
+df = hb.df_read(gep_table_path)
+gep = df['water_quality_gep']
+total_usd = gep.sum()
+n_positive, n_zero, n_missing = int((gep > 0).sum()), int((gep == 0).sum()), int(gep.isna().sum())
+# The split over the countries that carry a value, so the two parts add up to the total: a
+# country with one nutrient missing has no value, though its other nutrient's column is filled.
+valued = gep.notna()
+total_n, total_p = df.loc[valued, 'nitrogen_gep_usd'].sum(), df.loc[valued, 'phosphorus_gep_usd'].sum()
+p.gep_by_country_base_year_table = df[['iso3_r250_name', 'price_n_usd_per_kg', 'price_p_usd_per_kg',
+                                       'nitrogen_gep_usd', 'phosphorus_gep_usd', 'water_quality_gep']]
+```
+
+The analysis values water purification as nutrient retention priced at treatment cost. Nitrogen and phosphorus retention per country, allocated to domestic use by the AQUASTAT domestic share of withdrawals (an allocation proxy, not a measured delivery), is priced per kg at each country's predicted treatment cost: the conditional median of one pooled benefit-transfer regression of observed costs, in 2019 US dollars, on GDP per capita, with a phosphorus term. A negative retention estimate counts as missing. The total is $`{python} f"{total_usd:,.0f}"` in 2019 USD, of which $`{python} f"{total_n:,.0f}"` is nitrogen and $`{python} f"{total_p:,.0f}"` phosphorus, across `{python} f"{n_positive}"` countries with a value, `{python} f"{n_zero}"` with zero retention and `{python} f"{n_missing}"` missing.
+
+## GEP by Country in Base Year, mapped
+
+```{python}
+#| output: false
+
+from global_invest import utilities
+
+# The service's own value column, not merely the first one ending in _gep: water_supply
+# writes several and the wrong one would map a component as though it were the total.
+map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.columns
+                    else [c for c in df.columns if c.endswith('_gep')][0])
+map_png_path = os.path.join(utilities.report_dir(),
+                            f'{service_label}_gep_by_country_base_year_map.png')
+map_png_path = utilities.plot_gep_choropleth(
+    df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
+    title=f'{service_label} GEP by country', label=map_value_column)
+
+# The account read by region and by income group, which a country table cannot show.
+summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
+```
+
+```{python}
+from IPython.display import Image
+Image(map_png_path) if map_png_path else 'No positive value to map.'
+```
+
+## GEP by Income Group in Base Year
+```{python}
+summary_tables.get('income_grp', 'No income group column in this table.')
+```
+
+## GEP by Region in Base Year
+```{python}
+summary_tables.get('region_un', 'No UN region column in this table.')
+```
+
+## GEP by Continent in Base Year
+```{python}
+summary_tables.get('continent', 'No continent column in this table.')
+```
+
+## GEP by Subregion in Base Year
+```{python}
+summary_tables.get('subregion', 'No subregion column in this table.')
+```
+
+## GEP by Country in Base Year
+```{python}
+p.gep_by_country_base_year_table
+```

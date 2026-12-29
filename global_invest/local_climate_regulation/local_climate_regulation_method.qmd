@@ -1,0 +1,86 @@
+---
+title: "Overview of Ecosystem Service: Local Climate Regulation"
+format:
+  html:
+    embed-resources: true
+    standalone: true
+---
+
+Urban vegetation reduces cooling-energy demand. The service values the avoided electricity
+cost in 2019 US dollars. The library supports the supplied final country table and a calculation
+of the written method. `local_climate_regulation_account_basis` selects `imported_final` or
+`written_method`. The distributed default remains `imported_final` until account adoption.
+
+## Written method
+
+For each urban polygon and month, the hottest valid temperature represents the no-cooling
+reference. The Roxon monthly degree-day function converts this temperature and each valid
+pixel temperature to cooling degree-days. The reduction is weighted by the population at that
+pixel. The calculation uses native temperature-grid sampling with the configured population
+inputs. The approved calculation uses 100 m population data. The source write-up also refers
+to a 1 km population grid, so that resolution difference is explicit in comparisons.
+
+An across-country regression estimates electricity consumption per person per cooling
+degree-day. Observed zero consumption remains in the main fit. A fit excluding zeros is a
+separate diagnostic. The saved fitted coefficient is applied to population-weighted degree-day
+reductions and national electricity prices, then summed across twelve months and urban areas.
+The Roxon function has a zero branch below 60 degrees Fahrenheit, a power-law branch and a
+linear branch joined around 70 degrees Fahrenheit. It is evaluated on the Celsius degree-day
+scale used by the fitted coefficient.
+
+National prices are converted from their recorded units to US dollars per kilowatt-hour.
+Price year, column and units are explicit parameters. No unconfigured price fallback is used.
+Urban polygons are valued individually. Overlaps can count some population more than once,
+and the calculation records that overlap without imposing an additional allocation rule.
+
+## Coverage
+
+The result has one row per account country. Coverage status accompanies every value. Missing
+population, missing price, no urban area, no valued pixel, source-quality withholding, partial
+coverage and a computed zero remain distinct. Missing values are never silently filled with zero.
+A city requires twelve finite monthly values to contribute an annual value. Partial-country
+results are covered-area subtotals and cannot be described as complete country totals.
+
+The approved saved calculation has 250 country rows and 180 finite values: 83 complete countries,
+including one computed zero, and 97 partial countries. France, India, Russia and Kosovo have
+missing population inputs. French Polynesia and Madagascar are withheld for source quality.
+The complete-country values sum to approximately USD162.34million. Partial-country subtotals
+sum to approximately USD1,057.71million. Their combined sum is not a complete global estimate.
+
+## Inputs and outputs
+
+Service parameters in `es_parameters.csv` configure the account basis, temperature and population
+sources, country correspondence, regression energy data, electricity prices and exclusions.
+`local_climate_regulation_coverage_ledger_path` identifies the saved population-coverage record.
+`local_climate_regulation_withheld_countries` and
+`local_climate_regulation_missing_population_countries` retain approved source decisions.
+
+The standard valuation task consumes the city-month table, fitted-gradient record and coverage
+record produced by the calculation. It writes `gep_by_country_base_year.csv` in its task directory,
+with country attributes, year, value, coverage status, price source and the supplied final for
+comparison. Existing results are reused. The report consumes this completed table and does not
+start acquisition or model calculation.
+
+## Supplied results and comparison
+
+The supplied July 2026 final contains 174 valued countries totalling USD14,188,882,295.
+Its country-specific energy conversion differs from the written method's regression. The
+current country table can be reconstructed from the older delivered results and country
+energy-rescaling factors. That arithmetic reconstruction does not identify every input used
+to generate the original city table.
+
+Italy's supplied value is USD62.29million. The library calculation gives USD8.53million,
+or USD7.91million over the 3,984 city-month observations shared with the supplied table.
+Additional cities and months therefore do not explain the difference. The exact contribution
+of conversion, population and temperature differences cannot be separated from the delivered
+energy-savings column alone. The original coefficient binding and physical intermediates
+would be needed for that attribution. This comparison is separate from implementing the
+approved written method.
+
+## Sources
+
+- `Local_Climate_Regulation.docx`, current shared methods, 30 October 2026.
+- `Local_Climate_Regulation_Additional_documentation_10_7_26`, current shared documentation.
+- Registered repository `libby-07/urban-cooling` and its supplied city and country tables.
+- The supplied cooling-energy data and World Bank electricity-price workbook, with input
+  identities and unit choices recorded by the calculation.
