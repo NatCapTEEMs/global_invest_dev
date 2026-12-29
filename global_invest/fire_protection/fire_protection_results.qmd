@@ -78,7 +78,7 @@ map_png_path = os.path.join(utilities.report_dir(),
                             f'{service_label}_gep_by_country_base_year_map.png')
 map_png_path = utilities.plot_gep_choropleth(
     df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
-    title=f'{service_label} GEP by country', label=map_value_column)
+    title='Fire protection GEP by country', label=f'Fire protection ({int(p.gep_base_year)} USD)')
 
 # The account read by region and by income group, which a country table cannot show.
 summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
@@ -86,8 +86,10 @@ summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.re
 
 ```{python}
 from IPython.display import Image
-Image(map_png_path) if map_png_path else 'No positive value to map.'
+Image(map_png_path) if map_png_path else 'No nonzero value to map.'
 ```
+
+*Map note: Signed annual values are shaded on a symmetric logarithmic diverging scale in 2019 USD (blue positive, red negative). Zero values are shown in white and missing/unvalued countries are shown in gray.*
 
 ## GEP by Income Group in Base Year
 ```{python}

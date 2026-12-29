@@ -1615,48 +1615,121 @@ CHOROPLETH_DPI = 300
 
 
 def plot_gep_choropleth(df_by_country, value_column, countries_vector_path, out_png_path,
-                        title='GEP by Country in Base Year', label=None):
+                        title='GEP by Country in Base Year', label=None,
+                        correspondence_csv_path=None):
     """Draw one service's per-country values on the shared country geometry.
 
-    Values are shaded on a log scale, because a handful of countries carry most of every
-    service's total and a linear ramp renders the rest indistinguishable. A country the table
-    does not value is left unshaded rather than shaded as zero.
+    Positive values use a logarithmic scale. Tables containing negative values use a
+    symmetric logarithmic scale, with separate colours for zero and missing values.
+    The caller supplies units and the price year through label.
 
     Args:
         df_by_country (pd.DataFrame): one row per country, carrying iso3_r250_id and value_column.
         value_column (str): the column to map.
-        countries_vector_path (str): the shared country geometry (any r250 or r264 gpkg).
+        countries_vector_path (str): the shared country geometry (r250 gpkg with iso3_r250_id, or
+            ee_r264 gpkg accompanied by ee_r264_correspondence.csv).
         out_png_path (str): where the figure is written.
         title (str): the figure title.
         label (str): the colour-bar label; defaults to the value column.
+        correspondence_csv_path (str): optional explicit ee_r264_id -> iso3_r250_id correspondence
+            CSV when `countries_vector_path` carries only ee_r264_id.
 
     Returns:
-        str: out_png_path, or None if the table had no positive value to scale a log ramp on.
+        str: out_png_path, or None if the mapped table has no nonzero values.
+
+    Raises:
+        ValueError: if `countries_vector_path` lacks iso3_r250_id and no valid ee_r264 -> r250
+            correspondence CSV is available (prevents silent ee_r264_id == iso3_r250_id collisions).
     """
     mpl.use('Agg')
 
     gdf = gpd.read_file(countries_vector_path)
-    join_column = 'iso3_r250_id' if 'iso3_r250_id' in gdf.columns else 'ee_r264_id'
+    if 'iso3_r250_id' not in gdf.columns:
+        if 'ee_r264_id' not in gdf.columns:
+            raise ValueError(
+                f'{countries_vector_path} has neither iso3_r250_id nor ee_r264_id; '
+                f'cannot map {value_column} safely.')
+        corr_path = correspondence_csv_path
+        if corr_path is None and os.path.basename(str(countries_vector_path)).startswith('ee_r264_'):
+            candidate = os.path.join(os.path.dirname(str(countries_vector_path)),
+                                     'ee_r264_correspondence.csv')
+            if os.path.isfile(candidate):
+                corr_path = candidate
+        if not corr_path or not os.path.isfile(corr_path):
+            raise ValueError(
+                f'{countries_vector_path} carries ee_r264_id without iso3_r250_id and no '
+                f'correspondence CSV was found; refusing to join ee_r264_id directly to '
+                f'iso3_r250_id.')
+        corr = pd.read_csv(corr_path)[['ee_r264_id', 'iso3_r250_id']].dropna().drop_duplicates()
+        if not corr['ee_r264_id'].is_unique:
+            raise ValueError(f'{corr_path} has non-unique ee_r264_id mapping to iso3_r250_id.')
+        gdf = gdf.merge(corr, how='left', on='ee_r264_id')
+
     values = df_by_country[['iso3_r250_id', value_column]].dropna(subset=['iso3_r250_id'])
     values = values.groupby('iso3_r250_id', as_index=False)[value_column].sum(min_count=1)
-    gdf = gdf.merge(values, how='left', left_on=join_column, right_on='iso3_r250_id')
+    gdf = gdf.merge(values, how='left', on='iso3_r250_id')
 
-    positive = gdf[value_column][gdf[value_column] > 0]
-    if not len(positive):
-        return None
+    non_na = gdf[value_column].dropna()
+    has_negative = bool((non_na < 0).any())
 
-    norm = mpl.colors.LogNorm(vmin=positive.min(), vmax=gdf[value_column].max())
-    figure, axes = plt.subplots(figsize=CHOROPLETH_FIGSIZE)
-    gdf.plot(column=value_column, cmap=CHOROPLETH_COLORMAP, legend=False, norm=norm, ax=axes)
-    gdf.boundary.plot(ax=axes, color='black', linewidth=0.5)
+    if has_negative:
+        import math
 
-    scalar_map = plt.cm.ScalarMappable(cmap=CHOROPLETH_COLORMAP, norm=norm)
-    scalar_map._A = []
-    colour_bar = figure.colorbar(scalar_map, ax=axes, orientation='vertical',
-                                 fraction=0.03, pad=0.02)
-    colour_bar.set_label(label or value_column)
-    colour_bar.ax.yaxis.set_major_formatter(
-        mpl.ticker.FuncFormatter(lambda x, _: f'{int(x):,}'))
+        nonzero = non_na[non_na != 0]
+        if not len(nonzero):
+            return None
+        max_abs = float(nonzero.abs().max())
+        min_abs = float(nonzero.abs().min())
+        linthresh = max(10.0 ** math.floor(math.log10(max(min_abs, 1.0))), max_abs / 1e7)
+        linthresh = min(linthresh, max(max_abs / 10.0, 1.0))
+        norm = mpl.colors.SymLogNorm(linthresh=linthresh, linscale=0.5,
+                                     vmin=-max_abs, vmax=max_abs, base=10)
+        cmap = 'RdBu'
+        figure, axes = plt.subplots(figsize=CHOROPLETH_FIGSIZE)
+        missing_gdf = gdf[gdf[value_column].isna()]
+        zero_gdf = gdf[gdf[value_column] == 0]
+        nonzero_gdf = gdf[gdf[value_column].notna() & (gdf[value_column] != 0)]
+        if len(missing_gdf):
+            missing_gdf.plot(ax=axes, color='#cccccc')
+        if len(zero_gdf):
+            zero_gdf.plot(ax=axes, color='#ffffff')
+        if len(nonzero_gdf):
+            nonzero_gdf.plot(column=value_column, cmap=cmap, legend=False, norm=norm, ax=axes)
+        gdf.boundary.plot(ax=axes, color='black', linewidth=0.5)
+
+        legend_handles = [
+            Patch(facecolor='#ffffff', edgecolor='black', linewidth=0.6, label='Zero'),
+            Patch(facecolor='#cccccc', edgecolor='black', linewidth=0.6, label='Missing / no data'),
+        ]
+        axes.legend(handles=legend_handles, loc='lower left', frameon=True,
+                    facecolor='white', framealpha=0.9, fontsize=9)
+
+        scalar_map = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+        scalar_map._A = []
+        colour_bar = figure.colorbar(scalar_map, ax=axes, orientation='vertical',
+                                     fraction=0.03, pad=0.02)
+        base_label = label or value_column
+        colour_bar.set_label(f'{base_label} (symmetric log scale)')
+        colour_bar.ax.yaxis.set_major_formatter(
+            mpl.ticker.FuncFormatter(lambda x, _: '0' if x == 0 else f'{int(round(x)):+,}'))
+    else:
+        positive = gdf[value_column][gdf[value_column] > 0]
+        if not len(positive):
+            return None
+
+        norm = mpl.colors.LogNorm(vmin=positive.min(), vmax=gdf[value_column].max())
+        figure, axes = plt.subplots(figsize=CHOROPLETH_FIGSIZE)
+        gdf.plot(column=value_column, cmap=CHOROPLETH_COLORMAP, legend=False, norm=norm, ax=axes)
+        gdf.boundary.plot(ax=axes, color='black', linewidth=0.5)
+
+        scalar_map = plt.cm.ScalarMappable(cmap=CHOROPLETH_COLORMAP, norm=norm)
+        scalar_map._A = []
+        colour_bar = figure.colorbar(scalar_map, ax=axes, orientation='vertical',
+                                     fraction=0.03, pad=0.02)
+        colour_bar.set_label(label or value_column)
+        colour_bar.ax.yaxis.set_major_formatter(
+            mpl.ticker.FuncFormatter(lambda x, _: f'{int(x):,}'))
+
     axes.set_title(title)
     axes.set_axis_off()
     hb.create_directories(os.path.dirname(out_png_path))
