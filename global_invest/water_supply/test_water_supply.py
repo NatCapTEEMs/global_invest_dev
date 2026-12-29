@@ -441,6 +441,102 @@ def test_domestic_volume_is_municipal_plus_industrial_at_the_account_year():
     assert out.loc[2, 'domestic_withdrawal_m3'] == pytest.approx(1e9)
 
 
+@pytest.fixture
+def municipal_currency_fixture():
+    scenario = '0.3PD_0.25DL_0.2RR'
+    nonenergy = f'gw_nonenergy_unit_cost_usd_m3_{scenario}_2pcdr'
+    energy = f'gw_energy_cost_2019_usd_m3_{scenario}'
+    total = f'gw_unit_cost_2019_usd_m3_{scenario}_2pcdr'
+    capacity = f'gw_capacity_m3_year_{scenario}'
+    table = pd.DataFrame({'urban_id': ['001', '002', '003'],
+                          nonenergy: [100., 0., np.nan], energy: [20., 0., 5.],
+                          total: [120., 0., np.nan], capacity: [2000., 0., np.nan]})
+    return table, scenario, nonenergy, energy, total, capacity
+
+
+def test_municipal_currency_only_changes_nonenergy(municipal_currency_fixture):
+    table, scenario, nonenergy, energy, total, capacity = municipal_currency_fixture
+    original = table.copy(deep=True)
+    factor = 255.657 / 251.107
+    actual = wf.municipal_groundwater_costs(table, scenario, factor, 2018, 2019)
+    # A 100-dollar input gains 1.81197656775798 dollars, not 1.81% of the total.
+    assert actual.loc[0, nonenergy] == pytest.approx(101.81197656775798)
+    assert actual.loc[0, total] == pytest.approx(121.81197656775798)
+    assert actual.loc[0, total] != pytest.approx(120 * factor)
+    pd.testing.assert_series_equal(actual[energy], original[energy])
+    pd.testing.assert_series_equal(actual[capacity], original[capacity])
+    assert actual.loc[1, total] == 0
+    assert pd.isna(actual.loc[2, total])
+    assert actual['urban_id'].tolist() == ['001', '002', '003']
+    pd.testing.assert_frame_equal(table, original)
+    with pytest.raises(ValueError, match='conversion marker'):
+        wf.municipal_groundwater_costs(actual, scenario, factor, 2018, 2019)
+
+
+@pytest.mark.parametrize('defect', ['duplicate', 'negative', 'infinite', 'total', 'factor', 'year'])
+def test_municipal_currency_rejects_inconsistent_source(municipal_currency_fixture, defect):
+    table, scenario, nonenergy, energy, total, capacity = municipal_currency_fixture
+    factor, target = 255.657 / 251.107, 2019
+    if defect == 'duplicate':
+        table.loc[1, 'urban_id'] = table.loc[0, 'urban_id']
+    elif defect == 'negative':
+        table.loc[0, capacity] = -1
+    elif defect == 'infinite':
+        table.loc[0, energy] = np.inf
+    elif defect == 'total':
+        table.loc[0, total] = 999
+    elif defect == 'factor':
+        factor = np.nan
+    else:
+        target = 2020
+    with pytest.raises(ValueError):
+        wf.municipal_groundwater_costs(table, scenario, factor, 2018, target)
+
+
+def test_municipal_currency_task_and_cpi_invalidation(municipal_currency_fixture, tmp_path, monkeypatch):
+    from global_invest.water_supply import water_supply_tasks as tasks
+    table, scenario, nonenergy, energy, total, capacity = municipal_currency_fixture
+    source, cpi = tmp_path/'source.csv', tmp_path/'cpi.csv'
+    table.to_csv(source, index=False)
+    pd.DataFrame({'year': [2018, 2019], 'cpi_u': [251.107, 255.657]}).to_csv(cpi, index=False)
+    p = SimpleNamespace(cur_dir=str(tmp_path), run_this=True, gep_base_year=2019,
+                        water_supply_municipal_city_costs_input_path=str(source),
+                        water_supply_municipal_cpi_input_path=str(cpi),
+                        water_supply_municipal_nonenergy_base_year=2018,
+                        water_supply_municipal_groundwater_scenario=scenario)
+    monkeypatch.setattr(tasks, 'publish_inputs', lambda p: p)
+    tasks.municipal_groundwater_costs(p)
+    output = pd.read_csv(p.water_supply_municipal_city_costs_path, dtype={'urban_id': str})
+    assert output.loc[0, total] == pytest.approx(121.81197656775798)
+    # These are the exact columns selected by both supplied R consumers.
+    assert output[['urban_id', total, capacity]].shape == (3, 3)
+    assert output.loc[0, 'urban_id'] == '001'
+    pd.DataFrame({'year': [2018, 2019], 'cpi_u': [100., 110.]}).to_csv(cpi, index=False)
+    tasks.municipal_groundwater_costs(p)
+    assert pd.read_csv(p.water_supply_municipal_city_costs_path).loc[0, total] == pytest.approx(130.)
+    saved = open(p.water_supply_municipal_city_costs_path, 'rb').read()
+    pd.DataFrame({'year': [2018, 2019], 'cpi_u': [0., 110.]}).to_csv(cpi, index=False)
+    with pytest.raises(ValueError, match='CPI'):
+        tasks.municipal_groundwater_costs(p)
+    assert open(p.water_supply_municipal_city_costs_path, 'rb').read() == saved
+    p.run_this = False
+    p.cur_dir = str(tmp_path/'skipped')
+    tasks.municipal_groundwater_costs(p)
+    assert not os.path.exists(p.water_supply_municipal_city_costs_path)
+
+
+def test_municipal_currency_registration_is_explicit():
+    from global_invest.water_supply import water_supply_initialize as initialize
+    names = []
+    p = SimpleNamespace(add_task=lambda task, parent=None: names.append(task.__name__))
+    initialize.add_water_supply_tasks(p)
+    assert 'municipal_groundwater_costs' not in names
+    p.water_supply_municipal_city_costs_input_path = 'original_city_costs.csv'
+    names.clear()
+    initialize.add_water_supply_tasks(p)
+    assert names.index('municipal_groundwater_costs') < names.index('gep_calculation')
+
+
 def test_municipal_values_join_by_label_and_refuse_what_cannot_be_placed():
     countries = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB']})
     out = wf.municipal_gep_by_country(

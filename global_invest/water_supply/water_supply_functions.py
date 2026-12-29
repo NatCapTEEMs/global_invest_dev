@@ -557,6 +557,45 @@ def implied_raw_water_price(irrigation_gep_total, agricultural_withdrawal_m3):
     return float(irrigation_gep_total) / float(agricultural_withdrawal_m3)
 
 
+def municipal_groundwater_costs(city_df, scenario, nonenergy_factor, source_year, target_year):
+    """Rebase the supplied 2% groundwater non-energy costs before city optimisation.
+
+    Electricity is already in target-year dollars. The source's 2% annualised
+    capital plus maintenance is converted once, preserving capacity and missing
+    inputs. Output retains the three column names read by the city optimisers.
+    It is a cost input, not a municipal benefit or a corrected country table.
+    """
+    marker = 'municipal_nonenergy_price_year'
+    if marker in city_df:
+        raise ValueError('City costs already carry a conversion marker; use the original source')
+    if not np.isfinite(nonenergy_factor) or nonenergy_factor <= 0:
+        raise ValueError('The non-energy conversion factor must be finite and positive')
+    nonenergy = f'gw_nonenergy_unit_cost_usd_m3_{scenario}_2pcdr'
+    energy = f'gw_energy_cost_2019_usd_m3_{scenario}'
+    total = f'gw_unit_cost_2019_usd_m3_{scenario}_2pcdr'
+    capacity = f'gw_capacity_m3_year_{scenario}'
+    if int(target_year) != 2019:
+        raise ValueError('The supplied electricity costs are in 2019 dollars')
+    out = city_df[['urban_id', nonenergy, energy, total, capacity]].copy()
+    if out['urban_id'].isna().any() or out['urban_id'].duplicated().any():
+        raise ValueError('City identifiers must be present and unique')
+    for column in (nonenergy, energy, total, capacity):
+        values = pd.to_numeric(out[column], errors='raise')
+        if ((values < 0) | np.isinf(values)).any():
+            raise ValueError(f'Invalid nonnegative finite input in {column}')
+        out[column] = values
+    source_total = out[nonenergy] + out[energy]
+    if not np.allclose(out[total], source_total, rtol=1e-9, atol=1e-12, equal_nan=True):
+        raise ValueError('Source total must equal its non-energy and energy components')
+    out['municipal_nonenergy_source_usd_m3'] = out[nonenergy]
+    out[nonenergy] *= nonenergy_factor
+    out[total] = out[nonenergy] + out[energy]
+    out['municipal_nonenergy_source_year_assumed'] = int(source_year)
+    out[marker] = int(target_year)
+    out['municipal_nonenergy_conversion_factor'] = float(nonenergy_factor)
+    return out
+
+
 def municipal_gep_by_country(results_df, countries_df):
     """The authors' final municipal values on the account's countries.
 

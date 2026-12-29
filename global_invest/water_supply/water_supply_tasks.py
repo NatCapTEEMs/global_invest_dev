@@ -84,6 +84,47 @@ def hydropower_rent(p):
     return True
 
 
+def municipal_groundwater_costs(p):
+    """Prepare corrected city groundwater inputs without running optimisation.
+
+    Requires explicit original-city and annual-CPI paths, the assumed non-energy
+    source year and the selected groundwater scenario. Existing country results
+    remain unchanged. The output can supply both baseline and replacement solvers.
+    """
+    publish_inputs(p)
+    p.water_supply_municipal_city_costs_path = os.path.join(
+        p.cur_dir, 'municipal_groundwater_costs.csv')
+    if not p.run_this:
+        return p
+    source = str(p.water_supply_municipal_city_costs_input_path)
+    cpi_path = str(p.water_supply_municipal_cpi_input_path)
+    source_year = int(p.water_supply_municipal_nonenergy_base_year)
+    target_year = int(p.gep_base_year)
+    scenario = str(p.water_supply_municipal_groundwater_scenario)
+    signature = utilities._signature(
+        {'source_year_assumed': source_year, 'target_year': target_year,
+         'scenario': scenario, 'discount_rate': 0.02},
+        {'city_costs': utilities.file_fingerprint(source),
+         'annual_cpi': utilities.file_fingerprint(cpi_path)}, [__file__, wf.__file__])
+    signature_path = os.path.join(p.cur_dir, 'municipal_groundwater_costs_signature.json')
+    if utilities.outputs_reuse_reason(
+            [p.water_supply_municipal_city_costs_path], signature, signature_path) is None:
+        return p
+    cpi = pd.read_csv(cpi_path)
+    if cpi['year'].duplicated().any():
+        raise ValueError('Annual CPI must have exactly one value per year')
+    annual = cpi.set_index('year')['cpi_u']
+    selected = annual.loc[[source_year, target_year]]
+    if not selected.map(lambda value: pd.notna(value) and 0 < value < float('inf')).all():
+        raise ValueError('Annual CPI values must be finite and positive')
+    factor = float(annual.loc[target_year] / annual.loc[source_year])
+    costs = wf.municipal_groundwater_costs(
+        pd.read_csv(source, dtype={'urban_id': str}), scenario, factor, source_year, target_year)
+    costs.to_csv(p.water_supply_municipal_city_costs_path, index=False)
+    utilities.write_outputs_signature(signature, signature_path)
+    return p
+
+
 def gep_calculation(p):
     """Separate hydropower, agriculture and domestic values on the r250 country list."""
     publish_inputs(p)

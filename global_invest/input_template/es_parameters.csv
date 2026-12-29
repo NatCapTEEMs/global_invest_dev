@@ -222,8 +222,12 @@ water_supply,water_supply_agriculture_spam_path,global_invest/water_supply/agric
 water_supply,water_supply_agriculture_correspondence_path,global_invest/water_supply/agriculture/shunkei_e229f881/CropGBWater_FAOSTAT_GPV_crop_correspondence.csv
 water_supply,water_use_withdrawal_path,global_invest/water_supply/water_use/data/water_withdraw.csv
 water_supply,water_supply_agriculture_source,"Shunkei3/GEP-WaterUse-Agriculture @ e229f881, final stage (Code/5): the pinned lambda, SPAM-share and crop-correspondence tables, with the provenance README beside them in base_data"
-water_supply,water_supply_municipal_results_path,global_invest/water_supply/municipal/lifeng_f94e33a4_dr02/wateruse_municipal_gep.csv
-water_supply,water_supply_municipal_results_source,"the authors' final municipal values: lifengren95/gep_domestic_water_supply @ f94e33a4, Results/dr02 (2% discount rate), a city-level least-cost replacement model; confirmed final by Lifeng Ren 2026-10-28; matches column N of All Services GEP Values 2026_10_01 within its reported precision (countries within 4.4e-9 relative); the library imports it and does not rerun the city optimisation"
+water_supply,water_supply_municipal_results_path,global_invest/water_supply/municipal/currency_corrected_2018_to_2019_dr02/wateruse_municipal_gep.csv
+water_supply,water_supply_municipal_results_source,"currency-corrected municipal values ($9,254,463,924.19 in 2019 USD across 160 countries and 11,638 valued cities out of 12,088 eligible-demand cities in the 12,140-city GHSL inventory): rerun of lifengren95/gep_domestic_water_supply @ f4cbc5763c6b09566e02e1e406c980fc1dacb7cd (paired with the authors' 21 December Analysis/7 and Analysis/8 scripts, dr02 2% discount rate) after converting assumed-2018 non-energy groundwater drilling and installation costs to 2019 USD via annual US CPI-U (255.657/251.107) while keeping 2019 electricity unchanged (+$22,642,652.31 or +0.245% vs original-cost control $9,231,821,271.88 matching the old f94e33a4 reference). Original lifeng_f94e33a4_dr02 table preserved for rollback. Library prepares corrected city costs and imports this validated country table without rerunning city optimisation in Python."
+water_supply,water_supply_municipal_city_costs_input_path,
+water_supply,water_supply_municipal_cpi_input_path,global_invest/water_supply/municipal/currency_corrected_2018_to_2019_dr02/us_cpi_u_2018_2019.csv
+water_supply,water_supply_municipal_nonenergy_base_year,2018
+water_supply,water_supply_municipal_groundwater_scenario,0.3PD_0.25DL_0.2RR
 air_filtration,air_filtration_workbook_path,global_invest/air_filtration/air_filtration_gep.xlsx
 water_quality,water_quality_retention_path,global_invest/water_quality/price_transfer/retention_estimates.csv
 water_quality,water_quality_raw_prices_path,global_invest/water_quality/price_transfer/EXAMPLE_SERVICE_prices_raw_data.xlsx
