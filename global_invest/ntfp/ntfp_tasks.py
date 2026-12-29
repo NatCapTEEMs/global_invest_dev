@@ -534,27 +534,71 @@ def valuation_table(p, area_path, area_column, value_column, value_per_ha):
     return df
 
 
+def displace_table_on_another_basis(p, table_path, area_path, area_column,
+                                    value_per_ha=None, year=None):
+    """Move aside a cached valuation table that does not match the current area and rate basis.
+
+    The shared existence check reuses any table already on disk. A workspace that ran the
+    valuation on another area (accessible forest or FAO FRA 2020) or on another rate adjustment
+    (unadjusted versus divide-by-five) would otherwise keep it silently. The table is renamed,
+    never deleted.
+    """
+    if not hb.path_exists(table_path) or not hb.path_exists(area_path):
+        return False
+    cached_df = hb.df_read(table_path)
+    area_df = hb.df_read(area_path)
+    if value_per_ha is not None and year is not None:
+        matches = nf.table_rests_on_area_and_rates(cached_df, area_df, area_column,
+                                                   value_per_ha, year)
+    else:
+        matches = nf.table_rests_on_area(cached_df, area_df, area_column)
+    if matches:
+        return False
+    displaced_path = hb.rsuri(table_path, 'displaced_other_basis')
+    os.rename(table_path, displaced_path)
+    hb.log('ntfp: %s does not match basis %s (%s). Moved to %s and recomputing.'
+           % (table_path, area_path, area_column, displaced_path))
+    return True
+
+
+def displace_table_on_another_area(p, table_path, area_path, area_column):
+    """Backward-compatible area-only wrapper around `displace_table_on_another_basis`."""
+    return displace_table_on_another_basis(p, table_path, area_path, area_column)
+
+
 def gep_calculation(p):
-    """GEP valuation for NTFP: FAO total forest times the NWFP value per hectare, unadjusted."""
+    """GEP valuation for NTFP: exact CWoN 2024 annual flow replication.
+
+    Multiplies CWoN 2024 published total forest area (`forest_nontimber_total_area.xlsx`) by the
+    IUCN NWFP value per hectare (`nontimber_price_iucn_edited.csv`), applying `forest_nontimber.do`
+    line 305 divide-by-five for `ntfp_divide_by_five_labels` (COD, MOZ, CAF). Outputs annual flow
+    in 2019 USD, not capitalized wealth.
+    """
     publish_inputs(p)
+    value_per_ha = None
+    if p.run_this:
+        value_per_ha = nf.divided_rates(nf.nwfp_rate_long(hb.df_read(p.ntfp_value_per_ha_path)),
+                                        p.ntfp_divide_by_five_labels, p.ntfp_divide_by_five_divisor)
+        displace_table_on_another_basis(p, os.path.join(p.cur_dir, 'gep_by_country_base_year.csv'),
+                                        p.ntfp_cwon_forest_path, 'cwon_forest_ha',
+                                        value_per_ha=value_per_ha, year=int(p.gep_base_year))
     service_results, already_done = utilities.begin_gep_calculation(p, 'ntfp')
     if already_done:
         return
 
     if not p.run_this:
         return p
-    value_per_ha = nf.nwfp_rate_long(hb.df_read(p.ntfp_value_per_ha_path))
-    df_gep = valuation_table(p, p.ntfp_fao_forest_path, 'fao_forest_ha', 'ntfp_gep', value_per_ha)
+    df_gep = valuation_table(p, p.ntfp_cwon_forest_path, 'cwon_forest_ha', 'ntfp_gep', value_per_ha)
     hb.df_write(df_gep, service_results['gep_by_country_base_year'])
     return True
 
 
 def divide_by_five_sensitivity(p):
-    """The account's valuation with CWoN's divide-by-five applied, as a sensitivity only.
+    """FAO FRA 2020 total forest with CWoN's divide-by-five applied, as a sensitivity table.
 
-    CWoN divides the rate by five for the countries in `ntfp_divide_by_five_labels` and states no
-    reason. This table shows what that does to the account's value, which keeps the published
-    rate.
+    Reads the raw unadjusted rate table once and applies divide-by-five for
+    `ntfp_divide_by_five_labels` over FAO FRA 2020 total forest (223 valued countries), isolating
+    the country-coverage and six-country FRA-2010 difference relative to the main CWoN replication.
     """
     publish_inputs(p)
     p.ntfp_divide_by_five_path = os.path.join(p.cur_dir, 'gep_by_country_divide_by_five.csv')
@@ -571,10 +615,11 @@ def divide_by_five_sensitivity(p):
 
 
 def cwon_forest(p):
-    """The total forest area CWoN publishes per country in the base year, for the comparison.
+    """The total forest area CWoN publishes per country in the base year.
 
     CWoN 2024's `forest_nontimber_total_area.xlsx`, registered in es_parameters, read as published.
-    Hectares, missing wherever CWoN publishes none. It feeds cwon_forest_comparison only.
+    Hectares, missing wherever CWoN publishes none (151 countries in 2019). Feeds `gep_calculation`
+    and `cwon_forest_comparison`.
     """
     publish_inputs(p)
     p.ntfp_cwon_forest_path = os.path.join(p.cur_dir, 'cwon_forest_ha_by_country.csv')
@@ -596,12 +641,11 @@ def cwon_forest(p):
 
 
 def cwon_forest_comparison(p):
-    """The rate times the area CWoN publishes, as a comparison with CWoN's own value.
+    """Unadjusted published rates times CWoN total forest area, as a rate-adjustment sensitivity.
 
-    The same unadjusted rate over CWoN's area rather than FRA 2020's. It reproduces CWoN's own
-    NWFP value except where CWoN divides the rate by five. It values the 149 countries CWoN
-    publishes an area and a rate for, against the account's 223. On those 149, its difference from
-    the account is the six areas CWoN extrapolates from FRA 2010.
+    Applies the raw unadjusted IUCN rates over CWoN's published total forest area (149 valued
+    countries). Isolates the effect of CWoN's `forest_nontimber.do` line 305 divide-by-five rule on
+    COD, MOZ and CAF relative to the main account.
     """
     publish_inputs(p)
     p.ntfp_cwon_forest_comparison_path = os.path.join(p.cur_dir, 'gep_by_country_cwon_forest.csv')
@@ -636,11 +680,11 @@ def esa_forest_sensitivity(p):
 
 
 def accessible_forest_valuation(p):
-    """The earlier valuation, the rate times accessible forest, kept for comparison.
+    """The rate times accessible forest, kept for comparison.
 
-    The source module's own valuation. The source report averages the rate over all forest and
-    multiplies by FAO total forest, so the rate over accessible forest only discounts access a
-    second time if non-service forest enters that average as zero.
+    The source module's own valuation, and the write-up's of 17 November 2026. The source report
+    averages the rate over all forest and multiplies by FAO total forest, so the rate over accessible
+    forest only counts access a second time if non-service forest enters that average as zero.
     """
     publish_inputs(p)
     p.ntfp_accessible_forest_valuation_path = os.path.join(p.cur_dir, 'gep_by_country_accessible_forest.csv')

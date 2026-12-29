@@ -54,12 +54,71 @@ def nwfp_rate_long(price_wide_df):
     return long.dropna(subset=['nwfp_value_per_ha'])
 
 
+def table_rests_on_area(cached_df, area_df, area_column):
+    """Whether a cached valuation table was built on this area table, country by country.
+
+    True only when the cached table carries `area_column` and its value equals the area table's
+    in every country, missing matching missing. A table built on another area, or on an older
+    version of this one, gives False, so the caller recomputes instead of reusing it.
+
+    Args:
+        cached_df (pd.DataFrame): the valuation table found on disk, keyed on iso3_r250_label.
+        area_df (pd.DataFrame): the current area table, keyed on iso3_r250_label.
+        area_column (str): the area column both must carry.
+
+    Returns:
+        bool: True if the cached table rests on the current area table.
+    """
+    if area_column not in cached_df.columns or area_column not in area_df.columns:
+        return False
+    cached = cached_df.set_index('iso3_r250_label')[area_column].astype(float)
+    current = area_df.set_index('iso3_r250_label')[area_column].astype(float)
+    if not current.index.is_unique or not current.index.isin(cached.index).all():
+        return False
+    cached = cached[~cached.index.duplicated()].reindex(current.index)
+    return bool(((cached == current) | (cached.isna() & current.isna())).all())
+
+
+def table_rests_on_area_and_rates(cached_df, area_df, area_column, value_per_ha_df, year):
+    """Whether a cached valuation table matches both the current area table and base-year rates.
+
+    True only when `table_rests_on_area` holds and `cached_df['nwfp_value_per_ha']` matches the
+    supplied base-year rate series in every country, missing matching missing. A table built on
+    another area or on unadjusted versus divided rates gives False, so the caller recomputes.
+
+    Args:
+        cached_df (pd.DataFrame): the valuation table found on disk, keyed on iso3_r250_label.
+        area_df (pd.DataFrame): the current area table, keyed on iso3_r250_label.
+        area_column (str): the area column both must carry.
+        value_per_ha_df (pd.DataFrame): iso3_r250_label, year, nwfp_value_per_ha.
+        year (int): the GEP base year to check rates at.
+
+    Returns:
+        bool: True if the cached table rests on the current area table and base-year rates.
+    """
+    if not table_rests_on_area(cached_df, area_df, area_column):
+        return False
+    if 'nwfp_value_per_ha' not in cached_df.columns:
+        return False
+    rates = value_per_ha_df[value_per_ha_df['year'] == int(year)]
+    if not rates['iso3_r250_label'].is_unique:
+        return False
+    current_idx = area_df.set_index('iso3_r250_label').index
+    cached_rates = cached_df.set_index('iso3_r250_label')['nwfp_value_per_ha'].astype(float)
+    cached_rates = cached_rates[~cached_rates.index.duplicated()].reindex(current_idx)
+    expected_rates = rates.set_index('iso3_r250_label')['nwfp_value_per_ha'].astype(float).reindex(current_idx)
+    return bool(np.isclose(cached_rates.to_numpy(dtype=float),
+                           expected_rates.to_numpy(dtype=float),
+                           rtol=1e-12, atol=1e-12, equal_nan=True).all())
+
+
 def ntfp_gep_by_country(area_df, value_per_ha_df, year, area_column, value_column='ntfp_gep'):
     """One row per country: the non-wood forest product rate times a forest area.
 
-    The account's value takes FAO total forest as the area. The same product over the area CWoN
-    publishes, all mapped ESA forest, or accessible forest gives the alternatives kept beside it. A missing area or a
-    missing rate gives a missing value, and a zero of either gives zero.
+    The account's value replicates CWoN 2024 using CWoN published total forest area and the CWoN
+    divide-by-five rate adjustment. The same product over FAO FRA 2020 total forest, unadjusted
+    rates, all mapped ESA forest, or accessible forest gives the alternatives kept beside it. A
+    missing area or a missing rate gives a missing value, and a zero of either gives zero.
 
     Args:
         area_df (pd.DataFrame): iso3_r250_label and the area column, one row per country.

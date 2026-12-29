@@ -17,10 +17,10 @@
 # the same on every machine and the CSV is the only thing a machine edits. It reads one of them,
 # the conda environment, because the shell needs it before python exists to read anything.
 #
-# ⚠ WHY THIS RUNS AT ALL: the service computes on the account's grid, WGS84 at 10 arcsec
-# (moved off Mollweide at 300 m on 2026-09-02), and the country hectares -- the only thing the
-# valuation reads -- come out of the raster pass this launcher runs. The account's current
-# figure is the grid-native $13.85bn; the old Mollweide run's $14.07bn is history.
+# The accessible-forest comparison uses WGS84 at 10 arcsec and reads country hectares
+# from this raster pass. The account itself uses published CWoN 2024 forest area and
+# needs no raster for its $28.88bn valuation. The grid-native $13.85bn and older
+# Mollweide $14.07bn values describe the comparison, not the current account.
 #
 # Memory is a MEASUREMENT of the parts, not a guess at the whole. The reach growth was timed at
 # 1.5 s and 0.3 GB for one band of 180 rows across the full 129,600-column width, and there are

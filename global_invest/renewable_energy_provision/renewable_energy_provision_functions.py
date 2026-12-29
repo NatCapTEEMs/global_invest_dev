@@ -19,13 +19,13 @@ SUBSERVICE_TECHNOLOGIES = {
 # summed over both, within a country, year and resource.
 GENERATION_GROUP_COLUMNS = ['Year', 'ISO3 code', 'Country', 'Group Technology']
 GENERATION_COLUMN = 'Electricity Generation (GWh)'
-PRICE_COLUMN = 'Price (USD/GWh)'
+PRICE_USD_PER_GWH_COLUMN = 'Price (USD/GWh)'
 # The World Bank price series arrives in US cents per kilowatt-hour, and generation is in
 # gigawatt-hours: 1e6 kWh per GWh over 100 cents per USD leaves this factor.
 CENTS_PER_KWH_TO_USD_PER_GWH = 10000.0
 # What a valued row carries, in write order. The country column is renamed to the r250 label
 # after the selection, so it stays first.
-VALUED_COLUMNS = ['ISO3 code', 'Country', 'Year', 'Group Technology', PRICE_COLUMN,
+VALUED_COLUMNS = ['ISO3 code', 'Country', 'Year', 'Group Technology', PRICE_USD_PER_GWH_COLUMN,
                   GENERATION_COLUMN, 'nat_contrib', 'renewable_energy_provision_gep']
 
 
@@ -59,7 +59,7 @@ def price_in_usd_per_gwh(df_price):
     df = df_price.copy()
     df['Price'] = df['Price'] * CENTS_PER_KWH_TO_USD_PER_GWH
     return df.rename(columns={'Economy ISO3': 'ISO3 code', 'Economy Name': 'Country',
-                              'Price': PRICE_COLUMN})
+                              'Price': PRICE_USD_PER_GWH_COLUMN})
 
 
 def merge_price_onto_generation(df_price, generation_frames):
@@ -161,7 +161,7 @@ def valued_generation(priced_frames, df_attribution, country_regions=None):
         df = df.drop(columns=['nat_contrib_filled'])
         df = df[df['nat_contrib'].notna()]
     df['renewable_energy_provision_gep'] = renewable_energy_gep(
-        df['nat_contrib'], df[PRICE_COLUMN], df[GENERATION_COLUMN])
+        df['nat_contrib'], df[PRICE_USD_PER_GWH_COLUMN], df[GENERATION_COLUMN])
     return df
 
 
@@ -193,7 +193,7 @@ def split_by_resource(df):
     df_filtered = df.rename(columns={
         'Country': 'Country_Name',
         'Group Technology': 'Resource',
-        PRICE_COLUMN: 'P_electricity_USD_per_GWh',
+        PRICE_USD_PER_GWH_COLUMN: 'P_electricity_USD_per_GWh',
         GENERATION_COLUMN: 'energy_prod_GWh',
     })
     return {resource: df_resource.copy()

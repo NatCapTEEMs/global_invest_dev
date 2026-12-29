@@ -11,6 +11,7 @@ its canonical row per country before the join, so a split country is counted onc
 global_invest/utilities.py).
 """
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -868,7 +869,7 @@ def _build_synthetic_maxwell_archives(tmp_dir, tile_specs):
         name = spec['name']
         suffix = name.replace('tidal_marsh_', '')
         member = f'pred0_aoa/pred0_aoa_{suffix}.tif'
-        tif_file = tmp_dir / f'{suffix}.tif'
+        tif_file = Path(os.path.join(tmp_dir, f'{suffix}.tif'))
         res = spec.get('res', 0.00027)
         dtype = spec.get('dtype', 'float32')
         nodata = spec.get('nodata', np.nan)
@@ -882,15 +883,15 @@ def _build_synthetic_maxwell_archives(tmp_dir, tile_specs):
         tif_paths.append((member, tif_file))
         grid_rows.append({'Name': name, 'geometry': box(*spec['grid_bounds'])})
 
-    pred_zip = tmp_dir / 'pred0_aoa.zip'
+    pred_zip = Path(os.path.join(tmp_dir, 'pred0_aoa.zip'))
     with zipfile.ZipFile(pred_zip, 'w') as zf:
         for member, tif_file in tif_paths:
             zf.write(tif_file, arcname=member)
 
-    grid_dir = tmp_dir / 'GRID'
+    grid_dir = Path(os.path.join(tmp_dir, 'GRID'))
     grid_dir.mkdir(exist_ok=True)
-    gpd.GeoDataFrame(grid_rows, crs='EPSG:4326').to_file(grid_dir / 'TidalMarsh_Exports.shp')
-    grid_zip = tmp_dir / 'GRID.zip'
+    gpd.GeoDataFrame(grid_rows, crs='EPSG:4326').to_file(os.path.join(grid_dir, 'TidalMarsh_Exports.shp'))
+    grid_zip = Path(os.path.join(tmp_dir, 'GRID.zip'))
     with zipfile.ZipFile(grid_zip, 'w') as zf:
         for p in sorted(grid_dir.iterdir()):
             zf.write(p, arcname=f'GRID/{p.name}')

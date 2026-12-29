@@ -153,6 +153,73 @@ def test_the_account_values_all_forest_and_the_earlier_valuation_only_the_reacha
     assert earlier['ntfp_gep_accessible_forest'].to_dict() == {'AAA': 7200.0, 'BBB': 2500.0}
 
 
+def test_a_cached_table_on_another_area_is_moved_aside_and_one_on_this_area_is_reused(tmp_path):
+    # A workspace that ran the accessible-forest valuation holds a gep_by_country_base_year.csv
+    # the shared existence check would reuse. It must be renamed, kept, and recomputed.
+    import glob
+    from global_invest.ntfp import ntfp_tasks
+    area = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB', 'CCC'], 'fao_forest_ha': [1000.0, 500.0, np.nan]})
+    area_path = str(tmp_path / 'fao_forest_ha_by_country.csv')
+    area.to_csv(area_path, index=False)
+    table_path = str(tmp_path / 'gep_by_country_base_year.csv')
+
+    accessible = pd.DataFrame({'iso3_r250_label': ['AAA', 'BBB', 'CCC'], 'accessible_forest_ha': [600.0, 250.0, 9.0],
+                                 'ntfp_gep': [7200.0, 2500.0, 90.0]})
+    accessible.to_csv(table_path, index=False)
+    assert ntfp_tasks.displace_table_on_another_area(None, table_path, area_path, 'fao_forest_ha')
+    assert not os.path.exists(table_path)
+    kept = glob.glob(str(tmp_path / 'gep_by_country_base_year_displaced_other_basis_*.csv'))
+    assert len(kept) == 1 and pd.read_csv(kept[0])['ntfp_gep'].tolist() == [7200.0, 2500.0, 90.0]
+
+    current = area.assign(ntfp_gep=[12000.0, 5000.0, np.nan])
+    current.to_csv(table_path, index=False)
+    assert not ntfp_tasks.displace_table_on_another_area(None, table_path, area_path, 'fao_forest_ha')
+    assert os.path.exists(table_path)
+
+    area.assign(fao_forest_ha=[1000.0, 501.0, np.nan]).to_csv(area_path, index=False)
+    assert ntfp_tasks.displace_table_on_another_area(None, table_path, area_path, 'fao_forest_ha')
+    assert len(glob.glob(str(tmp_path / 'gep_by_country_base_year_displaced_other_basis_*.csv'))) == 2
+
+
+def test_a_cached_table_on_same_area_with_different_rates_is_moved_aside(tmp_path):
+    # A cached table built on cwon_forest_ha with unadjusted rates must be displaced when the
+    # account requires CWoN divide-by-five rates, and the displaced file must be preserved.
+    import glob
+    from global_invest.ntfp import ntfp_tasks
+    area = pd.DataFrame({'iso3_r250_label': ['COD', 'BRA', 'KWT'], 'cwon_forest_ha': [1000.0, 500.0, 6250.0]})
+    area_path = str(tmp_path / 'cwon_forest_ha_by_country.csv')
+    area.to_csv(area_path, index=False)
+    table_path = str(tmp_path / 'gep_by_country_base_year.csv')
+
+    raw_rates = pd.DataFrame({'iso3_r250_label': ['COD', 'BRA'], 'year': [2019, 2019],
+                              'nwfp_value_per_ha': [10.0, 4.0]})
+    div_rates = nf.divided_rates(raw_rates, ['COD'], 5)
+
+    unadjusted = nf.ntfp_gep_by_country(area, raw_rates, 2019, 'cwon_forest_ha')
+    unadjusted.to_csv(table_path, index=False)
+    assert nf.table_rests_on_area(unadjusted, area, 'cwon_forest_ha')
+    assert not nf.table_rests_on_area_and_rates(unadjusted, area, 'cwon_forest_ha', div_rates, 2019)
+    assert ntfp_tasks.displace_table_on_another_basis(
+        None, table_path, area_path, 'cwon_forest_ha', value_per_ha=div_rates, year=2019)
+    assert not os.path.exists(table_path)
+    kept = glob.glob(str(tmp_path / 'gep_by_country_base_year_displaced_other_basis_*.csv'))
+    assert len(kept) == 1 and pd.read_csv(kept[0])['ntfp_gep'].iloc[0] == 10000.0
+
+    adjusted = nf.ntfp_gep_by_country(area, div_rates, 2019, 'cwon_forest_ha')
+    adjusted.to_csv(table_path, index=False)
+    assert nf.table_rests_on_area_and_rates(adjusted, area, 'cwon_forest_ha', div_rates, 2019)
+    assert not ntfp_tasks.displace_table_on_another_basis(
+        None, table_path, area_path, 'cwon_forest_ha', value_per_ha=div_rates, year=2019)
+    assert os.path.exists(table_path)
+
+
+def test_the_basis_check_runs_before_the_shared_existence_check():
+    from global_invest.ntfp import ntfp_tasks
+    source = inspect.getsource(ntfp_tasks.gep_calculation)
+    assert source.index('displace_table_on_another_basis') < source.index('begin_gep_calculation')
+    assert 'accessible_forest_ha' not in source
+
+
 def test_ndvi_floor_drops_bare_and_unseen_forest():
     # Four forest cells and one non-forest. Raw NDVI is the value times 10,000, so 2500 is 0.25
     # and passes, 1500 is 0.15 and fails, and -9999 is no data and fails with it. The non-forest
@@ -411,14 +478,14 @@ def test_cwon_area_table_carries_the_published_area_and_fills_nothing():
     assert np.isnan(out.loc['FRA', 'cwon_forest_ha'])
 
 
-def test_the_account_area_never_reads_cwon_and_the_comparison_never_reads_fra():
+def test_the_account_area_reads_cwon_and_the_fra_sensitivity_reads_fra():
     from global_invest.ntfp import ntfp_tasks
-    for task in (ntfp_tasks.fao_forest, ntfp_tasks.gep_calculation, ntfp_tasks.divide_by_five_sensitivity):
-        source = inspect.getsource(task)
-        assert 'ntfp_cwon_' not in source and 'cwon_forest' not in source
-    for task in (ntfp_tasks.cwon_forest, ntfp_tasks.cwon_forest_comparison):
+    for task in (ntfp_tasks.cwon_forest, ntfp_tasks.gep_calculation, ntfp_tasks.cwon_forest_comparison):
         source = inspect.getsource(task)
         assert 'ntfp_fra_' not in source and 'fao_forest' not in source
+    for task in (ntfp_tasks.fao_forest, ntfp_tasks.divide_by_five_sensitivity):
+        source = inspect.getsource(task)
+        assert 'ntfp_cwon_' not in source and 'cwon_forest' not in source
 
 
 def _staged_fao_sources():
@@ -473,6 +540,29 @@ def test_the_account_and_the_cwon_comparison_totals_on_the_staged_inputs():
     assert math.fsum(account[six] - comparison[six]) == pytest.approx(-71_924_158.11, abs=0.01)
 
 
+def test_the_exact_cwon_replication_coverage_and_divide_by_five_on_the_staged_inputs():
+    """Exact CWoN 2024 replication on staged inputs: 149 valued countries (148 positive and QAT
+    zero), KWT and MDV missing for lack of IUCN rate, and COD/MOZ/CAF divided by five."""
+    import math
+    cwon_path, _, rate_path = _staged_fao_sources()
+    raw_rates = nf.nwfp_rate_long(pd.read_csv(rate_path, encoding='utf-8-sig'))
+    div_rates = nf.divided_rates(raw_rates, ['COD', 'MOZ', 'CAF'], 5)
+    cwon = nf.cwon_forest_area(pd.read_excel(cwon_path), 2019)
+    area_df = pd.DataFrame({'iso3_r250_label': cwon.index, 'cwon_forest_ha': cwon.values})
+
+    exact = nf.ntfp_gep_by_country(area_df, div_rates, 2019, 'cwon_forest_ha').set_index('iso3_r250_label')
+    unadj = nf.ntfp_gep_by_country(area_df, raw_rates, 2019, 'cwon_forest_ha').set_index('iso3_r250_label')
+
+    valued = exact['ntfp_gep'].dropna()
+    assert len(valued) == 149
+    assert int((valued > 0).sum()) == 148
+    assert exact.loc['QAT', 'ntfp_gep'] == 0.0
+    assert np.isnan(exact.loc['KWT', 'ntfp_gep']) and np.isnan(exact.loc['MDV', 'ntfp_gep'])
+    for code in ('COD', 'MOZ', 'CAF'):
+        assert exact.loc[code, 'ntfp_gep'] == pytest.approx(unadj.loc[code, 'ntfp_gep'] / 5.0, rel=1e-12)
+    assert math.fsum(valued) == pytest.approx(28_877_638_160.27, abs=0.01)
+
+
 # ---------------------------------------------------------------------------
 # The alternatives: each its own task and table, none of them the account's value.
 # ---------------------------------------------------------------------------
@@ -487,11 +577,16 @@ def test_divided_rates_divides_only_the_named_countries_and_refuses_an_absent_on
         nf.divided_rates(rates, ['CAF'], 5)
 
 
-def test_the_account_value_reads_the_published_rate_and_the_divide_by_five_only_its_own_table():
+def test_the_account_value_applies_divide_by_five_once_and_unadjusted_sensitivities_do_not():
     from global_invest.ntfp import ntfp_tasks
-    assert 'divided_rates' not in inspect.getsource(ntfp_tasks.gep_calculation)
-    assert 'fao_forest_ha' in inspect.getsource(ntfp_tasks.gep_calculation)
-    assert 'divided_rates' in inspect.getsource(ntfp_tasks.divide_by_five_sensitivity)
+    gep_src = inspect.getsource(ntfp_tasks.gep_calculation)
+    assert 'divided_rates' in gep_src and 'cwon_forest_ha' in gep_src
+    assert gep_src.count('divided_rates') == 1
+    div_src = inspect.getsource(ntfp_tasks.divide_by_five_sensitivity)
+    assert div_src.count('divided_rates') == 1 and 'ntfp_value_per_ha_path' in div_src
+    for task in (ntfp_tasks.cwon_forest_comparison, ntfp_tasks.esa_forest_sensitivity,
+                 ntfp_tasks.accessible_forest_valuation):
+        assert 'divided_rates' not in inspect.getsource(task)
 
 
 def test_the_template_registers_the_fao_area_and_the_divide_by_five():
@@ -533,9 +628,9 @@ def test_the_full_tree_runs_every_alternative_as_its_own_task_with_no_switch():
             return function.__name__
 
     calculation = ntfp_initialize.build_gep_service_calculation_task_tree(Tree()).names
-    assert calculation == ['fao_forest', 'gep_calculation']
+    assert calculation == ['cwon_forest', 'gep_calculation']
     full = ntfp_initialize.build_gep_service_task_tree(Tree()).names
-    assert full == ['fao_forest', 'gep_calculation', 'divide_by_five_sensitivity', 'cwon_forest',
+    assert full == ['cwon_forest', 'gep_calculation', 'fao_forest', 'divide_by_five_sensitivity',
                     'cwon_forest_comparison', 'accessible_forest', 'esa_forest', 'esa_forest_sensitivity',
                     'accessible_forest_valuation', 'gep_result']
 
