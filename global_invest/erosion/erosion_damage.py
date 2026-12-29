@@ -23,7 +23,7 @@ def productivity_level(severe_crop_ha, valid_crop_ha, alpha=0.08):
 
 
 def summarize_damage_areas(usle, potential, crop_fraction, hectares, zones,
-                           common_support=None, threshold=11., provision_loss=.2):
+                           common_support=None, threshold=11., provision_loss=.2, alpha=0.08):
     """Zonal areas and damage on aligned SDR rasters in t/ha/year.
 
     Zone 0 is outside the analysis domain. Missing soil data are reported as
@@ -53,8 +53,8 @@ def summarize_damage_areas(usle, potential, crop_fraction, hectares, zones,
     return pd.DataFrame(dict(zone_id=active,valid_crop_ha=total[active],
         severe_crop_ha=severe[active],stressed_severe_crop_ha=stressed[active],
         excluded_crop_ha=excluded[active],
-        level=productivity_level(severe[active],total[active]),
-        stressed_level=productivity_level(stressed[active],total[active])))
+        level=productivity_level(severe[active],total[active],alpha=alpha),
+        stressed_level=productivity_level(stressed[active],total[active],alpha=alpha)))
 
 
 def stressed_soil_loss(usle, rkls, provision_loss=0.2):

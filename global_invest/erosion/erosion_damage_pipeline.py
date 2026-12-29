@@ -9,6 +9,12 @@ from global_invest import utilities
 from global_invest.erosion import erosion_damage as damage
 
 ACCOUNTING = 'damage_area_8pct_v1'
+DEFAULT_ALPHA = 0.08
+
+
+def damage_accounting(alpha):
+    """Accounting label for a damage coefficient: the reference label at 0.08, a distinct one otherwise."""
+    return ACCOUNTING if alpha == DEFAULT_ALPHA else 'damage_area_alpha%s_v1' % repr(float(alpha)).replace('.', 'p')
 
 
 def read_grid(path, expected=None):
@@ -175,7 +181,7 @@ def _damage_missing(indexed_table, zone):
 
 def tables_to_seam(tables, labels, scenarios, anchors, years, base_scenario, base_year,
                     sectors, provision_loss, stress_from, baseline_domain=None,
-                    excluded_path=None, coverage=None):
+                    excluded_path=None, coverage=None, alpha=DEFAULT_ALPHA):
     """Estimate on the BASE-YEAR cropland domain; never fill a missing zone or invent a baseline.
 
     A zone with no baseline cropland has no d_2023, so 100(d_2023 - d_t) does not exist for it. Such
@@ -282,17 +288,18 @@ def tables_to_seam(tables, labels, scenarios, anchors, years, base_scenario, bas
                 t = indexed[(scenario, year)]
                 ordinary.append(float(t.loc[zone, 'level']))
                 stressed.append(float(t.loc[zone, 'stressed_level']))
-            g = damage.annual_damage_change(b, anchors, ordinary, years, base_year=base_year)
+            g = damage.annual_damage_change(b, anchors, ordinary, years, base_year=base_year, alpha=alpha)
             gs = damage.annual_damage_change(b, anchors, ordinary, years, base_year=base_year,
-                                            stressed_levels=stressed, stress_from=stress_from)
+                                            stressed_levels=stressed, stress_from=stress_from, alpha=alpha)
+            extra = {} if alpha == DEFAULT_ALPHA else {'erosion_damage_alpha': float(alpha)}
             for sector in sectors:
                 for year, value, value_stressed in zip(years, g, gs):
                     rows.append(dict(ENDW='AEZ%d' % labels.loc[zone,'aez18_id'], ACTS=str(sector).upper(),
                         REG=str(labels.loc[zone,'gtapv7_r50_label']).upper(), scenario=scenario,
                         year=int(year), shock_pct=float(value), damage_level_base=b,
                         damage_level=b+float(value), damage_level_stressed=b+float(value_stressed),
-                        erosion_accounting=ACCOUNTING, erosion_provision_loss=provision_loss,
-                        erosion_stress_from_year=stress_from))
+                        erosion_accounting=damage_accounting(alpha), erosion_provision_loss=provision_loss,
+                        erosion_stress_from_year=stress_from, **extra))
     if excluded and excluded_path is not None:
         frame = pd.DataFrame(excluded)
         # The future cropland these zones DO acquire, reported beside the exclusion so the record
@@ -396,7 +403,10 @@ def erosion_damage_shock(p):
                 raise ValueError('Missing configured erosion input %s %s: %s' % (scenario,year,path))
             inputs.append(str(path))
         files[(scenario,year)] = (source, usle, rkls)
-    signature = {'settings': {'accounting':ACCOUNTING, 'threshold_t_ha_year':11., 'alpha':.08,
+    alpha = float(getattr(p, 'erosion_damage_alpha', DEFAULT_ALPHA))
+    if not 0 <= alpha <= 1:
+        raise ValueError('erosion_damage_alpha must be a fraction in [0, 1], got %r' % alpha)
+    signature = {'settings': {'accounting':damage_accounting(alpha), 'threshold_t_ha_year':11., 'alpha':alpha,
         'cases': [list(x) for x in cases], 'base_year':base_year,'end_year':end_year,
         'provision_loss':provision_loss,'stress_from':stress_from,'sectors':list(p.erosion_shock_acts),
         'invest_version':version,'support':'common_all_inputs'},
@@ -463,7 +473,7 @@ def erosion_damage_shock(p):
             loss,_=read_grid(usle,geometry);potential,_=read_grid(rkls,geometry)
             frac,_=read_grid(fractions[key][0],geometry)
             table=damage.summarize_damage_areas(loss,potential,frac,hectares,zones,common_support=support,
-                                              threshold=11.,provision_loss=provision_loss)
+                                              threshold=11.,provision_loss=provision_loss,alpha=alpha)
             tables[key]=table
             coverage.append(table.assign(scenario=key[0],year=key[1]).merge(labels,on='zone_id',validate='many_to_one'))
         coverage=pd.concat(coverage,ignore_index=True)
@@ -473,7 +483,7 @@ def erosion_damage_shock(p):
         result=tables_to_seam(tables,labels,scenarios,anchors,list(range(base_year,end_year+1)),
                              base_scenario,base_year,p.erosion_shock_acts,provision_loss,stress_from,
                              baseline_domain=baseline_domain,excluded_path=excluded_path,
-                             coverage=coverage)
+                             coverage=coverage,alpha=alpha)
         out.parent.mkdir(parents=True,exist_ok=True)
         temporary=out.with_suffix('.tmp.csv');result.to_csv(temporary,index=False);temporary.replace(out)
         utilities.write_outputs_signature(signature,str(signature_path))
@@ -495,13 +505,13 @@ def erosion_damage_shock(p):
                 frac, _ = read_grid(fractions[key][0], geometry)
                 rate_tables[key] = damage.summarize_damage_areas(
                     loss, potential, frac, hectares, zones,
-                    common_support=support, threshold=11., provision_loss=rate_loss)
+                    common_support=support, threshold=11., provision_loss=rate_loss, alpha=alpha)
             rate_result = tables_to_seam(
                 rate_tables, labels, scenarios, anchors,
                 list(range(base_year, end_year + 1)),
                 base_scenario, base_year, p.erosion_shock_acts,
                 rate_loss, rate_onset,
-                baseline_domain=baseline_domain, excluded_path=None)
+                baseline_domain=baseline_domain, excluded_path=None, alpha=alpha)
             spec_out.parent.mkdir(parents=True, exist_ok=True)
             tmp = spec_out.with_suffix('.tmp.csv')
             rate_result.to_csv(tmp, index=False)
