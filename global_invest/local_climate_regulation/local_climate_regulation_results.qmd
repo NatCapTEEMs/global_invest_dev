@@ -13,30 +13,21 @@ execute:
 ```{python}
 #| output: false
 
-### SETUP CODE: Runs the whole model if it doesn't exist, else loads the results.
-
+# Reporting consumes a completed account; it never launches acquisition or calculation.
 import os
+from pathlib import Path
 import pandas as pd
 import hazelbean as hb
+from types import SimpleNamespace
 
-from global_invest.local_climate_regulation import local_climate_regulation_initialize
-
-if __name__ == '__main__':
-
-    p = hb.ProjectFlow()
-    p.project_name = 'gep_local_climate_regulation'
-    # The rendering task passes the project it is reporting on; the home path is the
-    # fallback for someone opening this qmd directly.
-    p.project_dir = os.environ.get('PROJECTFLOW_ROOT', os.path.join(
-        os.path.expanduser('~'), 'Files', 'global_invest', 'projects', p.project_name))
-    p.set_project_dir(p.project_dir)
-
-    local_climate_regulation_initialize.build_gep_service_calculation_task_tree(p)
-
-    p.results = {}
-
-    hb.log('Created ProjectFlow object at ' + p.project_dir + '\n    from script ' + p.calling_script + '\n    with base_data set at ' + p.base_data_dir)
-    p.execute()
+project_root = Path(os.environ.get('PROJECTFLOW_ROOT',
+    Path.home() / 'Files/global_invest/projects/gep_local_climate_regulation'))
+result_path = Path(os.environ.get('LOCAL_CLIMATE_REGULATION_RESULT_PATH',
+    project_root / 'intermediate/gep_calculation/gep_by_country_base_year.csv'))
+if not result_path.is_file():
+    raise FileNotFoundError('Run the selected account before rendering: ' + str(result_path))
+p = SimpleNamespace(results={'local_climate_regulation':
+    {'gep_by_country_base_year': str(result_path)}})
 ```
 
 ```{python}
@@ -55,10 +46,28 @@ service_label = 'local_climate_regulation'
 
 df = hb.df_read(p.results[service_label]['gep_by_country_base_year'])
 total_lcr = df['local_climate_regulation_gep'].sum()
-p.gep_by_country_base_year_table = df[['iso3_r250_name', 'local_climate_regulation_gep']]
+p.gep_by_country_base_year_table = df[[c for c in ['iso3_r250_name', 'local_climate_regulation_gep', 'local_climate_regulation_status', 'local_climate_regulation_gep_imported_final'] if c in df]]
 ```
 
-The analysis values urban cooling as avoided cooling-energy costs, following Libby Kula's approach. InVEST urban cooling gives each city-month a vegetation cooling effect, the avoided energy is priced at national electricity prices, and each country's own cooling consumption per degree-day replaces a single global slope. The account carries her delivered final, $`{python} f"{total_lcr:,.0f}"` across 174 countries. The city-level pricing identity and the December 2025 city sums check exactly. The last step's code and inputs are not yet in hand, so the final is imported, not recomputed.
+For the `written_method` account basis, the calculation uses the agreed
+regression, saved city-month cooling and national electricity prices. The author's
+current delivered final remains a separate comparison, not a substitute coefficient.
+
+Countries marked partial report only the covered urban areas. Their sum is not a
+complete global total. Missing population and source-quality exclusions remain missing,
+not zero. Urban polygons are valued individually as written in the method; overlapping
+polygons can therefore count some population more than once.
+
+```{python}
+status_column = 'local_climate_regulation_status'
+if status_column in df:
+    coverage_summary = df.groupby(status_column, dropna=False).agg(
+        countries=('iso3_r250_label', 'size'),
+        covered_value=('local_climate_regulation_gep', lambda s: s.sum(min_count=1)))
+    display(coverage_summary)
+else:
+    display('Imported author final: library coverage assessment does not apply.')
+```
 
 ## GEP by Country in Base Year, mapped
 
@@ -74,7 +83,7 @@ map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.colum
 map_png_path = os.path.join(utilities.report_dir(),
                             f'{service_label}_gep_by_country_base_year_map.png')
 map_png_path = utilities.plot_gep_choropleth(
-    df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
+    df, map_value_column, str(Path(hb.ProjectFlow(project_dir=str(project_root)).base_data_dir) / 'cartographic/ee/ee_r264_correspondence.gpkg'), map_png_path,
     title=f'{service_label} GEP by country', label=map_value_column)
 
 # The account read by region and by income group, which a country table cannot show.
