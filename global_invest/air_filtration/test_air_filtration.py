@@ -277,7 +277,9 @@ def test_the_age_statistic_moves_only_the_life_years_term_and_refills_from_the_n
     })
     panel['lll'] = panel['life_expectancy'] - panel['median_age']
     elderly = pd.DataFrame({'iso3_r250_id': [840, 1, 2], 'elderly_age': [60, 50, 40]})
-    out = af.vsl_with_age_statistic(panel, elderly)
+    life_table = pd.DataFrame({'ISO3_code': ['USA', 'USA', 'AAA', 'BBB'], 'AgeGrpStart': [0, 60, 50, 40],
+                               'ex': [80.0, 20.0, 20.0, 20.0]})
+    out = af.vsl_with_age_statistic(panel, elderly, life_table)
     assert out.loc[0, 'vsl_usd'] == 9.0e6
     # AAA: 9e6 x (30000 / 60000) x (20 / 20); BBB: 9e6 x 0.1 x (20 / 20).
     np.testing.assert_allclose(out.loc[1:2, 'vsl_usd'], [4.5e6, 0.9e6], rtol=1e-15)
@@ -288,6 +290,22 @@ def test_the_age_statistic_moves_only_the_life_years_term_and_refills_from_the_n
     assert out.loc[5, 'vsl_usd'] == np.median([9.0e6, 4.5e6, 0.9e6])
     for column in ('iso3_r250_label', 'region_wb', 'life_expectancy', 'median_age', 'gdp_pc'):
         assert out[column].equals(panel[column])
+
+
+def test_life_years_come_from_the_life_table_so_a_low_life_expectancy_at_birth_stays_positive():
+    """A country whose life expectancy at birth is below its elderly age still has years left at it,
+    and the US denominator is read the same way."""
+    panel = pd.DataFrame({'iso3_r250_id': [840, 140], 'iso3_r250_label': ['USA', 'CAF'],
+                          'region_wb': ['North America', 'Sub-Saharan Africa'],
+                          'life_expectancy': [78.916, 31.5302], 'gdp_pc': [1000.0, 10.0],
+                          'vsl_usd': [9.9e6, 5.0e4], 'vsl_source': ['direct', 'direct']})
+    elderly = pd.DataFrame({'iso3_r250_id': [840, 140], 'elderly_age': [57, 33]})
+    life_table = pd.DataFrame({'ISO3_code': ['USA', 'CAF'], 'AgeGrpStart': [57, 33], 'ex': [26.0, 21.73]})
+    out = af.vsl_with_age_statistic(panel, elderly, life_table)
+    np.testing.assert_allclose(out['vsl_usd'], [9.9e6, 9.9e6 * 0.01 * 21.73 / 26.0], rtol=1e-14)
+    # A country without a life-table row takes the fill, not the difference.
+    out = af.vsl_with_age_statistic(panel, elderly, life_table[life_table['ISO3_code'] == 'USA'])
+    assert out.loc[1, 'vsl_source'] == 'global_median_fallback' and out.loc[1, 'vsl_usd'] == 9.9e6
 
 
 def test_the_genc_correspondence_maps_every_code_once_and_only_gaza_and_the_west_bank_share_a_country():
