@@ -8,91 +8,132 @@ format:
 
 Groundwater recharge is valued as the pumping energy it saves. Recharge keeps the water table
 higher, so every cubic metre withdrawn is lifted a shorter distance. The service value is that
-avoided lift, priced at the country's electricity tariff. The base year is 2019. The write-up
-sets λ = 1 and treats the service as intermediate to water supply, reported but not added.
+avoided lift, priced at the country's electricity tariff. The base year is 2019, in 2019 USD. The
+write-up sets λ = 1 and treats the service as intermediate to water supply, reported but not added.
+
+The module computes three components. The first is the service headline, the avoided pumping
+cost. The other two attribute part of two water-provision values to recharge, for agriculture and
+for cities. They show where in the economy the recharge value lands. They are intermediate
+tables, never added to the headline, because the water-provision values they divide are already
+valued in their own services. How the headline enters the account's aggregate is set by the
+account's configuration and is not changed by this module.
 
 The construction values one year's recharge as a one-year head increment on that year's
-withdrawals, which is why the totals are millions where neighbouring services are billions: the
+withdrawals, which is why the headline is millions where neighbouring services are billions: the
 marginal metre of lift costs a fraction of a cent per cubic metre. The magnitude is the method's
 own, not an arithmetic error.
 
 ## Source
 
-The write-up is `Groundwater_Recharge.docx` (28 October 2026) in the shared folder of current
-write-ups. The authors' code is `Shunkei3/GEP_GWR` at `169289f`, whose final step,
-`Code/5_GEP_calculation.qmd`, the library reproduces. The library adds one step the authors' code
-does not take, deflating the 2021 tariffs to 2019.
+The write-up is the authors' groundwater recharge method (received 22 December 2026). The
+authors' code is `Shunkei3/GEP_GWR` at `80ba582`. Its `Code/5_GEP_calculation.qmd` is the
+headline, and `Code/SectoralAllocation/` builds the two attributions. The library reproduces the
+headline step and the final attribution steps on the authors' inputs.
 
-## Quantity
+## Headline: avoided pumping cost
 
-Two quantities. The country's mean local recharge depth (`l_mean_mm`), the seasonal water yield
-model's output read from the staged country table. The model itself runs elsewhere, per
-watershed, and is taken as given. And the country's fresh groundwater withdrawal, FAO AQUASTAT,
-in billions of cubic metres at the year set by `groundwater_recharge_withdrawal_year`, 2020.
+**Quantity.** Two quantities. The country's mean local recharge depth (`l_mean_mm`), from the
+authors' updated country table (202 countries), the area-weighted mean of the seasonal water
+yield model's recharge. The model itself runs elsewhere and is taken as given. And the country's
+fresh groundwater withdrawal, FAO AQUASTAT, in billions of cubic metres at the year set by
+`groundwater_recharge_withdrawal_year`, 2019, the year the write-up states.
 
-## Price
+**Price.** The country's electricity price, World Bank Doing Business
+(`IC.ELC.PRI.KH.DB1619`), 2019, in US cents per kilowatt hour divided by 100. The price year is
+the base year, so no deflation applies. Lifting one cubic metre by one metre takes
+γ / (η × 3.6 × 10^6) kilowatt hours, with γ the specific weight of water (9810 newtons per cubic
+metre) and η the pump efficiency (`groundwater_recharge_pump_efficiency`, 0.5).
 
-The country's average electricity price per kilowatt hour, from the staged 2021 global pricing
-table, deflated from 2021 to the 2019 base year by the shared US CPI factor (the tariffs are
-USD, so one scalar carries every country). Lifting one cubic metre by one metre takes
-gamma / (eta x 3.6e6) kilowatt hours, with gamma the specific weight of water (9810 newtons per
-cubic metre) and eta the pump efficiency (`groundwater_recharge_pump_efficiency`, 0.5).
-
-## Valuation
-
-`groundwater_gep` is the whole product:
+**Valuation.** `groundwater_gep` is the whole product:
 
 $$
 \text{GEP}_i = \frac{\gamma \, e_i}{\eta \times 3.6 \times 10^6} \; \bar{L}_i \; Q_i
 $$
 
-where $e_i$ is the electricity tariff, $\bar{L}_i$ the mean recharge depth in metres and $Q_i$
-the withdrawal volume in cubic metres. A country in the recharge table that lacks a withdrawal
-figure or a tariff carries NA with the absence named in the `note` column, never a silent zero.
-The committed `ground_water_gep.csv` is carried beside the result as the replication anchor,
-and the run log reports the per-country agreement.
+where $e_i$ is the electricity price, $\bar{L}_i$ the mean recharge depth in metres and $Q_i$
+the withdrawal volume in cubic metres. A country that lacks a recharge depth, a withdrawal
+figure or a price carries NA with the absence named in the `note` column, never a silent zero.
+The authors' final `ground_water_gep.csv` is carried beside the result as the replication anchor.
+
+## Agricultural attribution
+
+The authors' allocation steps split each grid cell's annual recharge volume between agriculture,
+domestic and industrial use by the cell's sectoral groundwater shares. They then give each
+irrigated crop the part of its groundwater use that the agricultural recharge covers, capped at
+one. The library reads the resulting share for each crop and country and multiplies it into the
+commercial irrigated blue-water crop GEP (2019 USD). A share of zero gives zero, and a missing
+share stays missing. A country sums its crops when at least one crop has a value.
+
+## Municipal attribution
+
+For each GHSL urban centre, the recharge volume within 10 km is compared with the city's
+groundwater supply. The share of groundwater supported by recharge is
+min(recharge / groundwater, 1), zero where the city draws no groundwater. Multiplied by the
+groundwater share of the city's demand, it gives the share of the city's municipal water value
+attributed to recharge, applied to the city's replacement cost. City supply and replacement cost
+are on the corrected 2019 dollar basis. Cities sum to countries through a lookup that maps every
+centre, Kosovo included.
 
 ## Inputs
 
 All paths and parameters come from `es_parameters.csv` under the `groundwater_recharge` service
-key: the recharge table, the AQUASTAT withdrawal extract, the electricity price table, the pump
-efficiency and the committed reference, each with a source row beside it.
+key, each input with a source row beside it. The ten pinned inputs sit in base data under
+`global_invest/groundwater_recharge/verified_2019_20261224/`. The withdrawal extract and the US
+CPI series stay where they were. `groundwater_recharge_expected_recharge_sha256` pins the
+recharge table, and a run on a different table stops.
+
+The two derived tables, the crop-country recharge shares and the city 10 km recharge, come from
+one run of the authors' allocation steps on the full-resolution inputs. That run used a
+conservative overlap transfer in place of their summing resample, because the original could not
+run at full resolution in the memory available. Its volume ledger closes to −1.4 × 10^-13.
 
 ## Output
 
-`gep_calculation` writes `gep_by_country_base_year.csv` into its own task directory, holding the
-r250 identifiers and attributes, `year`, `groundwater_recharge_gep`,
-`groundwater_recharge_gep_reference`, the recharge depth in millimetres and metres, the
-withdrawal, the deflated tariff and `note`.
+`gep_calculation` writes `gep_by_country_base_year.csv`: the r250 identifiers and attributes,
+`year`, `groundwater_recharge_gep`, `groundwater_recharge_gep_reference`, the inputs behind each
+value and `note`.
+
+`agricultural_recharge_attribution_calculation` writes `gep_ag_recharge_by_country_base_year.csv`
+and the crop-country detail. `municipal_recharge_attribution_calculation` writes
+`gep_municipal_recharge_by_country_base_year.csv` and the city detail. Each carries all 250
+countries, a `missing_reason` and `accounting_role`, which marks it as excluded from the headline.
 
 ## Coverage
 
-The published table is one row for each of the account's 250 countries, base year 2019, in 2019
-USD. 106 carry a positive value, totalling \$6,803,550.52, and 3 are computed zeros: Bhutan and
-Saint Vincent and the Grenadines report zero withdrawal, and the Philippines has a zero recharge
-depth in the staged table. 141 are missing. 82 of them are not in the recharge table, and their
-`note` is blank because they join at the country list, after the note is written. The other 59
-lack a withdrawal figure (51), a tariff (1) or both (7).
+Every table has one row for each of the account's 250 countries.
+
+| Component | Total (2019 USD) | Positive | Zero | Missing |
+|---|---:|---:|---:|---:|
+| Headline, avoided pumping cost | 11,810,881.63 | 115 | 3 | 132 |
+| Agricultural attribution | 1,157,375,495.71 | 94 | 22 | 134 |
+| Municipal attribution | 91,516,515.89 | 120 | 39 | 91 |
+
+Of the agricultural attribution's missing countries, 84 are absent from the crop GEP table and 50
+lack the blue-water GEP for their crops. Of the municipal attribution's missing
+countries, 59 have no city in the source and 32 have cities with no value. Kosovo's 6 cities have
+no supply or cost record, so Kosovo stays missing.
+
+On the authors' earlier municipal dollar basis the municipal attribution is \$92,522,211.10.
+The corrected 2019 basis lowers 118 countries, raises 2 and leaves 39 equal.
 
 ## Reproduction
 
-The library reproduces the authors' final step on their staged inputs. Against the committed
-table the library's total is 0.91 times the reference on the 107 countries both value. With the
-CPI factor (0.9435) taken out, the median country ratio is 1.00 and 32 countries agree within
-1%. The rest differ because the staged inputs are a different vintage from the committed
-table's. The saved reference column carries \$7,511,112.78 over 109 countries. The current code also keeps 14 countries only
-the committed table values, for \$7,565,447.41, and the saved table takes that on its next run.
+The headline reproduces the authors' `ground_water_gep.csv` in all 118 countries it values, to
+the cent per country. Summing the library's unrounded country values gives \$11,810,881.63;
+summing the authors' country values, already rounded to cents, gives \$11,810,881.61.
+The two attributions reproduce, within 10^-9, every country and city value of the
+single allocation run that produced their derived tables. An independently recomputed city with a
+nonzero value agrees within 0.43%. These checks establish fidelity to the authors' construction.
+They do not validate the hydrology.
 
 ## What is open
 
 - The head change. The write-up defines ΔR as the change in water-table depth, and both codes set
   it to one year's recharge depth of water. The two are equal only if the aquifer's specific
-  yield is 1, which bears on the magnitude.
-- The tariffs. The write-up cites IEA 2019, and the code reads a 2021 global pricing table whose
-  publisher is not established. The library deflates it to 2019.
-- The withdrawal year, 2020 in both codes, is not stated in the write-up.
-- The inputs. The staged recharge table is not the vintage behind the committed table: the
-  Philippines, for example, is zero here and \$141,980.41 there. The authors' final file is
-  needed.
+  yield is 1, which bears on the magnitude. The library inherits this proxy.
+- The attributions inherit the authors' simplifications: agricultural groundwater shares are net
+  of return flows while domestic and industrial shares are gross, the one-for-one cap ignores
+  lateral flow and storage, and unmatched cells within a crop-country take the matched cells'
+  share.
 - Whether the service belongs in the account at all. The code register's feasibility note says
   groundwater recharge is not suitable as an ecosystem service flow.
