@@ -1,11 +1,12 @@
-"""Full NTFP GEP run: FAO total forest valuation, its alternatives -> report.
+"""Full NTFP GEP run: exact CWoN 2024 valuation, its alternatives -> report.
 
 Thin runner: builds ONE tree and executes it. Inputs are published by each task itself
 (publish_inputs in the tasks module); base_data_dir is resolved by ProjectFlow (default /
 machine.env), never hardcoded here.
 
-A full run values FAO total forest from FRA 2020, writes the CWoN-area, divide-by-five, ESA-forest
-and accessible-forest tables beside it, and renders the report. Every heavy step is guarded by an existence check, so
+A full run values CWoN 2024 published total forest at IUCN rates, applying the package
+adjustment for COD, MOZ and CAF once. FAO FRA 2020, unadjusted-rate, ESA-forest and
+accessible-forest tables remain comparisons beside the account and its report. Every heavy step is guarded by an existence check, so
 a rerun resumes where it stopped.
 """
 import hazelbean as hb

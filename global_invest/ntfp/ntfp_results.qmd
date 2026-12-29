@@ -56,11 +56,11 @@ service_label = 'ntfp'
 df = hb.df_read(p.results[service_label]['gep_by_country_base_year'])
 total_ntfp_value = df['ntfp_gep'].sum()
 valued_countries = int(pd.to_numeric(df['ntfp_gep'], errors='coerce').gt(0).sum())
-p.gep_by_country_base_year_table = df[['iso3_r250_name', 'fao_forest_ha', 'fao_forest_source',
+p.gep_by_country_base_year_table = df[['iso3_r250_name', 'cwon_forest_ha',
                                        'nwfp_value_per_ha', 'ntfp_gep']]
 ```
 
-The analysis estimates a non-timber forest product GEP of $`{python} f"{total_ntfp_value:,.0f}"` for the base year (`{python} f"{int(p.gep_base_year)}"`) across `{python} f"{valued_countries}"` countries with a positive value. The method takes the non-wood forest product value per hectare, which the source averages over all of a country's forest, and multiplies it by the country's FAO total forest from FRA 2020, as CWoN does. A country with no rate or no FAO area carries no value rather than zero. The full run also writes four comparison tables beside this one, none of them the account's value: the rate over the forest area CWoN publishes, CWoN's divide-by-five for three countries, the rate over all mapped ESA forest, and the earlier valuation over accessible forest.
+The analysis estimates an annual non-timber forest product GEP flow of $`{python} f"{total_ntfp_value:,.0f}"` for the base year (`{python} f"{int(p.gep_base_year)}"`) across `{python} f"{valued_countries}"` countries with a positive value (plus Qatar at zero, for 149 valued countries in total). The method follows the exact CWoN 2024 replication package (`FR_WLD_2024_195`): it multiplies CWoN published total forest area (`forest_nontimber_total_area.xlsx`) by the IUCN non-wood forest product value per hectare (`nontimber_price_iucn_edited.csv`), applying the `forest_nontimber.do` line 305 divide-by-five adjustment for COD, MOZ and CAF. The result is an annual flow in 2019 USD and not capitalized wealth. A country with no rate or no CWoN forest area stays missing. The full run also writes four comparison tables beside this one, none of them the account's value: FAO FRA 2020 total forest with divide-by-five, CWoN total forest with unadjusted published rates, all mapped ESA forest, and the earlier valuation over accessible forest.
 
 ## GEP by Country in Base Year, mapped
 
@@ -75,9 +75,10 @@ map_value_column = (f'{service_label}_gep' if f'{service_label}_gep' in df.colum
                     else [c for c in df.columns if c.endswith('_gep')][0])
 map_png_path = os.path.join(utilities.report_dir(),
                             f'{service_label}_gep_by_country_base_year_map.png')
+r250_map_vector_path = p.get_path('cartographic', 'ee', 'ee_r250_simplified300sec.gpkg')
 map_png_path = utilities.plot_gep_choropleth(
-    df, map_value_column, p.gdf_countries_vector_simplified_path, map_png_path,
-    title=f'{service_label} GEP by country', label=map_value_column)
+    df, map_value_column, r250_map_vector_path, map_png_path,
+    title=f'{service_label} GEP by country (2019 USD annual flow)', label=map_value_column)
 
 # The account read by region and by income group, which a country table cannot show.
 summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.report_dir(), log=hb.log)
@@ -87,6 +88,8 @@ summary_tables = utilities.gep_summary_tables(df, map_value_column, utilities.re
 from IPython.display import Image
 Image(map_png_path) if map_png_path else 'No positive value to map.'
 ```
+
+*Map note: Positive annual flows (148 countries) are shaded on a log scale in 2019 USD. Unshaded polygons distinguish two separate cases in the underlying table: Qatar (QAT) has a known zero value (`0.0`, where CWoN reports 0 ha of forest), whereas 101 countries/territories are missing/unvalued (99 without a CWoN 2019 forest area, plus KWT and MDV without an IUCN rate).*
 
 ## GEP by Income Group in Base Year
 ```{python}
