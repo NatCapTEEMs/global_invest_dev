@@ -41,7 +41,7 @@ coastal_protection_initialize.build_gep_service_calculation_task_tree(p) # Defin
 # Project level attributes
 p.df_countries_csv_path = p.get_path('cartographic', 'ee', 'ee_r264_correspondence.csv') # ProjectFlow downloads all files automatically via the p.get_path() function.
 p.gdf_countries_vector_path = p.get_path('cartographic', 'ee', 'ee_r264_correspondence.gpkg')
-p.gdf_countries_vector_simplified_path = p.get_path('cartographic', 'ee', 'ee_r264_simplified300sec.gpkg')
+p.gdf_countries_vector_simplified_path = p.get_path('cartographic', 'ee', 'ee_r264_simplified30sec.gpkg')
 p.results = {}  # All results will be stored here by each child task.
 
 # Run the model. This should be instantaneous if you've run the model before.
@@ -89,10 +89,17 @@ for k, v in p.results[service_label].items():
         total_value = df[value_column].sum()
         both_components_total_value = df['coastal_protection_gep_both_components'].sum()
         coverage_counts = df['coastal_protection_coverage'].value_counts()
+        growth_missing = df['coral_exposure_growth_missing_reason'].notna()
+        n_coral_growth_missing = int(growth_missing.sum())
+        coral_growth_missing_value = df.loc[growth_missing, 'coral_reef_value_before_growth'].sum()
+        coral_growth_missing_share = 100.0 * coral_growth_missing_value / df['coral_reef_value_before_growth'].sum()
+        n_coral_real_gdp = int((df['coral_exposure_growth_source'] == 'WorldBank NY.GDP.MKTP.KD').sum())
         p.gep_by_country_base_year_table = df[['iso3_r250_name', value_column,
                                                'coastal_protection_gep_mangrove',
                                                'coastal_protection_gep_coral_reef',
-                                               'coastal_protection_coverage']]
+                                               'coastal_protection_coverage',
+                                               'coral_exposure_growth_ratio',
+                                               'coral_exposure_growth_source']]
 
         # Group by useful aggregation columns explicitly and assign each as an attribute to p
         if 'income_grp' in df.columns:
@@ -167,7 +174,7 @@ for k, v in p.results[service_label].items():
 
 ```
 
-Storm damage avoided by mangroves and coral reefs is valued at $`{python} f"{total_value:,.2f}"` in the base year, in 2019 US dollars, summed over the components each country has. The mangrove value is the World Bank's mangrove area times its value per hectare, and the coral value is a published 2011-dollar benefit brought to 2019 by the US CPI. Mangroves and coral reefs are not the only habitats that protect coasts, so each country's coverage label says which of the two its total includes: `{python} f"{coverage_counts.get('mangrove and coral protection', 0)}"` countries have both, `{python} f"{coverage_counts.get('coral protection only', 0)}"` have coral protection only and `{python} f"{coverage_counts.get('mangrove protection only', 0)}"` have mangrove protection only. Over the countries with both components measured, the total is $`{python} f"{both_components_total_value:,.2f}"`. The tables below aggregate the first total by income group, region, continent and subregion, and end with the per-country table, which shows both components and the coverage label.
+Storm damage avoided by mangroves and coral reefs is valued at $`{python} f"{total_value:,.2f}"` in the base year, in 2019 US dollars, summed over the components each country has. The mangrove value is the World Bank's mangrove area times its value per hectare, and the coral value is a published 2011-dollar benefit brought to 2019 by the US CPI and by the growth of the country's real capital stock (Penn World Table 11.0), or of its real GDP for the `{python} f"{n_coral_real_gdp}"` countries the table has no capital stock for. Growth of national capital stands in for growth of the capital exposed on the coast. `{python} f"{n_coral_growth_missing}"` countries with coral reefs have no growth ratio, so their coral component (\$`{python} f"{coral_growth_missing_value:,.2f}"` in 2019 prices before growth, `{python} f"{coral_growth_missing_share:.4f}"`% of all coral value) is left out and the total covers the components available, not complete global coverage. Mangroves and coral reefs are not the only habitats that protect coasts, so each country's coverage label says which of the two its total includes: `{python} f"{coverage_counts.get('mangrove and coral protection', 0)}"` countries have both, `{python} f"{coverage_counts.get('coral protection only', 0)}"` have coral protection only and `{python} f"{coverage_counts.get('mangrove protection only', 0)}"` have mangrove protection only. Over the countries with both components measured, the total is $`{python} f"{both_components_total_value:,.2f}"`. The tables below aggregate the first total by income group, region, continent and subregion, and end with the per-country table, which shows both components and the coverage label.
 
 ## GEP by Country in Base Year, mapped
 

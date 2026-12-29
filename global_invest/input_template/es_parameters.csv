@@ -462,6 +462,9 @@ coastal_protection,coastal_protection_mangrove_small_area_excluded,"[""ABW"", ""
 coastal_protection,coastal_protection_mangrove_small_area_excluded_source,"the 18 countries the same appendix, items 1-2, removed for holding under 100 ha of mangroves, because its global model is not precise enough for areas that small; their mangrove component is not estimated, so it is missing, not zero"
 coastal_protection,coastal_protection_us_cpi_input_path,global_invest/coastal_protection/us_cpi_u_annual_bls.csv
 coastal_protection,coastal_protection_us_cpi_source,"Official BLS CPI-U, US city average, all items, not seasonally adjusted, 1982-84=100, annual averages (2011=224.939, 2019=255.657), https://www.bls.gov/regions/northeast/data/consumerpriceindex_us_table.htm (coastal_protection only; VSL/utilities CPIAUCSL unchanged)"
+coastal_protection,coastal_protection_coral_growth_input_path,global_invest/coastal_protection/coral_exposure_growth_2011_2019.csv
+coastal_protection,coastal_protection_coral_growth_source,"One coral exposure growth ratio per coral country, 2019 over 2011: Penn World Table 11.0 rnna (capital stock at constant 2021 national prices, https://dataverse.nl/api/access/datafile/554105, sha256 7b337e94f39dfe304bc459e433f8ce0624496c812707ae0c924888f5142b3ab3), with World Bank NY.GDP.MKTP.KD real GDP for the fallback countries only (last updated 2026-12-16). Countries with neither keep the ratio missing. National growth stands in for growth of the exposed coastal capital, an assumption, not an observation."
+coastal_protection,coastal_protection_coral_growth_real_gdp_fallback_labels,"[""CUB"", ""PRI""]"
 landslide_mitigation,landslide_elevation_path,seals/static_regressors/alt_m.tif
 landslide_mitigation,landslide_lulc_path_template,lulc/esa/lulc_esa_{year}.tif
 pollination,pollination_crosswalk_m49_iso3_path,global_invest/pollination/fao/crosswalks/crosswalk_m49_iso3.csv

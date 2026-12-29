@@ -584,3 +584,211 @@ def test_normalize_coverage_column_writes_sql_null_not_text_none_to_gpkg(tmp_pat
         (2, None, 'null'),
         (3, None, 'null'),
     ]
+
+
+# ---- Coral exposure growth: PWT11 real capital stock, with real GDP for the listed fallbacks ----
+
+def a_growth_table(**overrides):
+    rows = {'AAA': (1.2, cpf.CORAL_GROWTH_CAPITAL_SOURCE),
+            'PRI': (0.9091221083004379, cpf.CORAL_GROWTH_REAL_GDP_SOURCE),
+            'KIR': (np.nan, cpf.CORAL_GROWTH_MISSING_SOURCE)}
+    rows.update(overrides)
+    return pd.DataFrame({'iso3_r250_label': list(rows), 'source_year': 2011, 'target_year': 2019,
+                         'growth_ratio': [r for r, _ in rows.values()],
+                         'growth_source': [s for _, s in rows.values()]})
+
+
+def test_growth_ratios_validate_and_keep_a_missing_ratio_missing():
+    g = cpf.coral_exposure_growth_ratios(a_growth_table(), 2011, 2019, ['CUB', 'PRI']).set_index('iso3_r250_label')
+    assert g.loc['AAA', 'growth_ratio'] == 1.2
+    assert g.loc['PRI', 'growth_ratio'] < 1.0                      # Puerto Rico declined
+    assert np.isnan(g.loc['KIR', 'growth_ratio'])                  # never 1 or 0
+
+
+@pytest.mark.parametrize('table, message', [
+    (pd.concat([a_growth_table(), a_growth_table().iloc[[0]]]), 'repeats countries'),
+    (a_growth_table().assign(source_year=2010), 'not for 2011 to 2019'),
+    (a_growth_table(AAA=(1.2, 'nominal GDP')), 'sources outside'),
+    (a_growth_table(AAA=(1.2, cpf.CORAL_GROWTH_REAL_GDP_SOURCE)), 'outside the fallback list'),
+    (a_growth_table(AAA=(0.0, cpf.CORAL_GROWTH_CAPITAL_SOURCE)), 'not finite and positive'),
+    (a_growth_table(AAA=(np.inf, cpf.CORAL_GROWTH_CAPITAL_SOURCE)), 'not finite and positive'),
+    (a_growth_table(KIR=(1.0, cpf.CORAL_GROWTH_MISSING_SOURCE)), 'carry a ratio'),
+])
+def test_growth_ratios_refuse_a_table_that_is_not_one_valid_ratio_per_country(table, message):
+    with pytest.raises(ValueError, match=message):
+        cpf.coral_exposure_growth_ratios(table, 2011, 2019, ['CUB', 'PRI'])
+
+
+def test_growth_scales_after_the_cpi_factor_once_and_leaves_mangroves_unchanged():
+    gdf = pd.DataFrame({'iso3_r250_label': ['AAA', 'PRI', 'KIR'], 'ee_r264_name': ['Alpha', 'Prico', 'Kiri']})
+    units = pd.DataFrame({cpf.CORAL_REEF_UNIT_COUNTRY_COLUMN: ['Alpha', 'Prico', 'Kiri'],
+                          'BCD50_USD1': [200.0, 100.0, 40.0]})
+    coral = cpf.coral_reef_gep_by_country(gdf, cpf.coral_reef_values_from_study_units(units),
+                                          deflation_factor=1.25, base_year=2019)
+    growth = cpf.coral_exposure_growth_ratios(a_growth_table(), 2011, 2019, ['CUB', 'PRI'])
+    coral = cpf.apply_coral_exposure_growth(coral, growth)
+    mangrove = pd.DataFrame({'iso3_r250_label': ['AAA', 'KIR'], 'year': [2019, 2019],
+                             'coastal_protection_gep_mangrove': [50.0, 7.0]})
+    out = cpf.combine_coastal_components(mangrove, coral).set_index('iso3_r250_label')
+    assert out.loc['AAA', 'coral_reef_value_before_growth'] == pytest.approx(250.0)   # 200 x 1.25, once
+    assert out.loc['AAA', 'coastal_protection_gep_coral_reef'] == pytest.approx(300.0)  # x 1.2
+    assert out.loc['PRI', 'coastal_protection_gep_coral_reef'] == pytest.approx(125.0 * 0.9091221083004379)
+    assert out.loc['AAA', 'coastal_protection_gep_mangrove'] == 50.0
+    # KIR has no ratio: its coral is missing with a reason, its mangrove stands alone.
+    assert np.isnan(out.loc['KIR', 'coastal_protection_gep_coral_reef'])
+    assert out.loc['KIR', 'coral_reef_value_before_growth'] == pytest.approx(50.0)
+    assert out.loc['KIR', 'coral_exposure_growth_missing_reason'] == cpf.CORAL_GROWTH_MISSING_REASON
+    assert out.loc['KIR', 'coastal_protection_gep'] == 7.0
+    assert out.loc['KIR', cpf.COVERAGE_COLUMN] == 'mangrove protection only'
+    assert np.isnan(out.loc['KIR', 'coastal_protection_gep_both_components'])
+    assert pd.isna(out.loc['AAA', 'coral_exposure_growth_missing_reason'])
+
+
+def test_a_coral_only_country_without_a_ratio_has_no_total():
+    coral = pd.DataFrame({'iso3_r250_label': ['KIR'], 'year': [2019], 'coastal_protection_gep_coral_reef': [50.0]})
+    growth = cpf.coral_exposure_growth_ratios(a_growth_table(), 2011, 2019, ['CUB', 'PRI'])
+    out = cpf.combine_coastal_components(
+        pd.DataFrame({'iso3_r250_label': pd.Series(dtype=str), 'year': pd.Series(dtype=int),
+                      'coastal_protection_gep_mangrove': pd.Series(dtype=float)}),
+        cpf.apply_coral_exposure_growth(coral, growth)).set_index('iso3_r250_label')
+    assert np.isnan(out.loc['KIR', 'coastal_protection_gep'])
+    assert pd.isna(out.loc['KIR', cpf.COVERAGE_COLUMN])
+
+
+def test_a_valued_coral_country_with_no_growth_row_is_refused():
+    coral = pd.DataFrame({'iso3_r250_label': ['ZZZ'], 'year': [2019], 'coastal_protection_gep_coral_reef': [5.0]})
+    growth = cpf.coral_exposure_growth_ratios(a_growth_table(), 2011, 2019, ['CUB', 'PRI'])
+    with pytest.raises(ValueError, match='no row in the growth table'):
+        cpf.apply_coral_exposure_growth(coral, growth)
+
+
+def test_the_staged_growth_table_is_the_verified_80_country_table():
+    """The staged ratios: 54 capital-stock, Cuba and Puerto Rico on real GDP, 24 missing."""
+    path = (os.environ.get('COASTAL_GROWTH_TEST_INPUT_PATH')
+            or _configured_base_data_path('coastal_protection_coral_growth_input_path'))
+    g = cpf.coral_exposure_growth_ratios(pd.read_csv(path), 2011, 2019, ['CUB', 'PRI']).set_index('iso3_r250_label')
+    assert len(g) == 80
+    assert g['growth_source'].value_counts().to_dict() == {
+        cpf.CORAL_GROWTH_CAPITAL_SOURCE: 54, cpf.CORAL_GROWTH_MISSING_SOURCE: 24, cpf.CORAL_GROWTH_REAL_GDP_SOURCE: 2}
+    assert g.loc['CUB', 'growth_ratio'] == pytest.approx(1.166848394171056, rel=1e-12)
+    assert g.loc['PRI', 'growth_ratio'] == pytest.approx(0.9091221083004379, rel=1e-12)
+
+
+# ---- The task: the table and map are reused only when method and inputs match ----
+
+@pytest.fixture
+def coastal_project(tmp_path, monkeypatch):
+    import geopandas as gpd
+    from shapely.geometry import box
+    from global_invest import utilities
+    inputs = tmp_path / 'inputs'
+    inputs.mkdir()
+    countries = pd.DataFrame({
+        'ee_r264_id': [1, 2, 3], 'iso3_r250_id': [1, 2, 3],
+        'ee_r264_label': ['AAA', 'PRI', 'KIR'], 'iso3_r250_label': ['AAA', 'PRI', 'KIR'],
+        'ee_r264_name': ['Alpha', 'Prico', 'Kiri'], 'iso3_r250_name': ['Alpha', 'Prico', 'Kiri'],
+        'continent': ['Asia'] * 3, 'region_un': ['Asia'] * 3, 'region_wb': ['EAP'] * 3,
+        'income_grp': ['3. Upper middle income'] * 3, 'subregion': ['Eastern Asia'] * 3})
+    gdf = gpd.GeoDataFrame(countries, geometry=[box(i, 0, i + 1, 1) for i in range(3)], crs='EPSG:4326')
+    p = SimpleNamespace(run_this=1, results={}, cur_dir=str(tmp_path / 'gep_calculation'))
+    os.makedirs(p.cur_dir)
+    p.get_path = lambda path, *a, **k: path
+    p.gdf_countries_vector_path = str(inputs / 'countries.gpkg')
+    p.gdf_countries_vector_simplified_path = str(inputs / 'countries_simplified.gpkg')
+    gdf.to_file(p.gdf_countries_vector_path, driver='GPKG')
+    gdf[['ee_r264_id', 'geometry']].to_file(p.gdf_countries_vector_simplified_path, driver='GPKG')
+    p.gep_quantity_input_path = str(inputs / 'mangroves.xlsx')
+    pd.DataFrame({'countrycode': ['AAA', 'KIR'], 'year': [2019, 2019], 'mangrove_ha': [10.0, 1.0],
+                  'value_per_ha_2019': [5.0, 7.0], 'annual_value_2019': [50.0, 7.0]}).to_excel(
+        p.gep_quantity_input_path, sheet_name=cpt.SOURCE_SHEET_NAME, index=False)
+    p.coastal_protection_coral_reef_path = str(inputs / 'coral.xlsx')
+    pd.DataFrame({cpf.CORAL_REEF_UNIT_COUNTRY_COLUMN: ['Alpha', 'Prico', 'Kiri'], 'BC_USD11': [9.0] * 3,
+                  'BCD50_USD1': [200.0, 100.0, 40.0]}).to_excel(
+        p.coastal_protection_coral_reef_path, sheet_name=cpt.CORAL_REEF_UNIT_SHEET_NAME, index=False)
+    p.coastal_protection_us_cpi_input_path = str(inputs / 'cpi.csv')
+    pd.DataFrame({'year': [2011, 2019], 'cpi_u': [100.0, 125.0]}).to_csv(p.coastal_protection_us_cpi_input_path, index=False)
+    p.coastal_protection_mangrove_excluded_path = str(inputs / 'excluded.csv')
+    pd.DataFrame({'iso3_r250_label': []}).to_csv(p.coastal_protection_mangrove_excluded_path, index=False)
+    p.coastal_protection_mangrove_small_area_excluded = []
+    p.coastal_protection_coral_growth_input_path = str(inputs / 'growth.csv')
+    a_growth_table().to_csv(p.coastal_protection_coral_growth_input_path, index=False)
+    p.coastal_protection_coral_growth_real_gdp_fallback_labels = ['CUB', 'PRI']
+
+    def country_paths(p, simplified='30sec'):
+        p.df_countries = countries.copy()
+    monkeypatch.setattr(utilities, 'hydrate_es_config', lambda *a, **k: None)
+    monkeypatch.setattr(utilities, 'hydrate_es_parameters', lambda *a, **k: None)
+    monkeypatch.setattr(utilities, 'initialize_country_paths', country_paths)
+    return p
+
+
+def _outputs(p):
+    table = os.path.join(p.cur_dir, 'gep_by_country_base_year.csv')
+    return table, table.replace('.csv', '.gpkg'), os.path.join(p.cur_dir, cpt.COASTAL_PROTECTION_SIGNATURE)
+
+
+def _count_growth_calls(monkeypatch):
+    calls, real = [], cpf.apply_coral_exposure_growth
+    monkeypatch.setattr(cpf, 'apply_coral_exposure_growth', lambda *a, **k: calls.append(1) or real(*a, **k))
+    return calls
+
+
+def test_the_task_publishes_growth_adjusted_coral_and_keeps_missing_coverage(coastal_project):
+    cpt.gep_calculation(coastal_project)
+    table = pd.read_csv(_outputs(coastal_project)[0], encoding='utf-8-sig').set_index('iso3_r250_label')
+    assert table.loc['AAA', 'coastal_protection_gep'] == pytest.approx(350.0)          # 50 + 200 x 1.25 x 1.2
+    assert table.loc['PRI', 'coastal_protection_gep'] == pytest.approx(125.0 * 0.9091221083004379)
+    assert table.loc['KIR', 'coastal_protection_gep'] == pytest.approx(7.0)            # mangrove only
+    assert table.loc['KIR', 'coral_exposure_growth_missing_reason'] == cpf.CORAL_GROWTH_MISSING_REASON
+    assert os.path.exists(_outputs(coastal_project)[2])
+
+
+def test_outputs_without_the_growth_signature_are_recomputed(coastal_project, monkeypatch):
+    """A table and map from the CPI-only method carry no signature and are never reused."""
+    cpt.gep_calculation(coastal_project)
+    os.remove(_outputs(coastal_project)[2])
+    calls = _count_growth_calls(monkeypatch)
+    cpt.gep_calculation(coastal_project)
+    assert calls
+
+
+def test_unchanged_method_and_inputs_reuse_the_table_and_map(coastal_project, monkeypatch):
+    cpt.gep_calculation(coastal_project)
+    before = [open(f, 'rb').read() for f in _outputs(coastal_project)]
+    calls = _count_growth_calls(monkeypatch)
+    cpt.gep_calculation(coastal_project)
+    assert not calls
+    assert [open(f, 'rb').read() for f in _outputs(coastal_project)] == before
+
+
+def test_a_changed_growth_table_recomputes(coastal_project, monkeypatch):
+    cpt.gep_calculation(coastal_project)
+    a_growth_table(AAA=(1.5, cpf.CORAL_GROWTH_CAPITAL_SOURCE)).to_csv(
+        coastal_project.coastal_protection_coral_growth_input_path, index=False)
+    calls = _count_growth_calls(monkeypatch)
+    cpt.gep_calculation(coastal_project)
+    assert calls
+    table = pd.read_csv(_outputs(coastal_project)[0], encoding='utf-8-sig').set_index('iso3_r250_label')
+    assert table.loc['AAA', 'coastal_protection_gep'] == pytest.approx(50.0 + 250.0 * 1.5)
+
+
+def test_growth_map_carries_country_value_to_each_split_polygon(coastal_project):
+    """A split map polygon inherits the country value without doubling the country table."""
+    import geopandas as gpd
+    from shapely.geometry import box
+    p = coastal_project
+    countries = gpd.read_file(p.gdf_countries_vector_path)
+    extra = countries.loc[countries['iso3_r250_label'] == 'AAA'].copy()
+    extra['ee_r264_id'] = 4
+    extra['ee_r264_label'] = 'Z01'
+    extra['geometry'] = [box(3, 0, 4, 1)]
+    expanded = gpd.GeoDataFrame(pd.concat([countries, extra], ignore_index=True), crs=countries.crs)
+    expanded.to_file(p.gdf_countries_vector_path, driver='GPKG')
+    expanded[['ee_r264_id', 'geometry']].to_file(p.gdf_countries_vector_simplified_path, driver='GPKG')
+    cpt.gep_calculation(p)
+    table = pd.read_csv(_outputs(p)[0], encoding='utf-8-sig')
+    mapped = gpd.read_file(_outputs(p)[1]).set_index('ee_r264_id')
+    assert table['iso3_r250_label'].eq('AAA').sum() == 1
+    assert mapped.loc[1, 'coastal_protection_gep'] == pytest.approx(350.0)
+    assert mapped.loc[4, 'coastal_protection_gep'] == pytest.approx(350.0)
+    assert len(mapped) == 4
